@@ -462,7 +462,47 @@ def test_walk_in_rules(api):
                        json={"first_name": "A", "family_name": "B", "member_count": 1,
                              "consent": True}).status_code == 403
     ok(client.post(f"/beneficiaries/reports/{rid}/close", headers=t["csws"]))
-    assert _walk_in(client, t, dist).status_code == 409
+    r = _walk_in(client, t, dist)
+    assert r.status_code == 409
+    assert r.json()["detail"] == ("The beneficiary list for this report is closed. "
+                                  "Ask CSWS Main Office to reopen it.")
+
+
+def test_closing_the_list_does_not_stop_releases_to_verified_families(api):
+    """Phase 2 review: closing only stops new registrations."""
+    client, t = api
+    rid, dist = _setup(client, t)
+    hid = verified(client, t, rid)
+    pending = household_id(register(client, rid, first_name="Bea")["reference_no"])
+    ok(client.post(f"/beneficiaries/reports/{rid}/close", headers=t["csws"]))
+    ok(release(client, t, dist, hid, items=[(1, 2)]), 201)
+    ok(release(client, t, dist, pending, items=[(1, 2)], verify_now=True), 201)
+    assert balances(client, t, dist) == {1: 26}
+
+
+def test_disaster_unit_has_no_access_to_distributions(api):
+    """Phase 2 review (manuscript 4.2): the Disaster Unit does not handle goods."""
+    client, t = api
+    rid, dist = _setup(client, t)
+    hid = verified(client, t, rid)
+    rel = ok(release(client, t, dist, hid, items=[(1, 1)]), 201)["release_id"]
+    u = t["unit"]
+    for method, path, body in (
+        ("get", "/distributions", None),
+        ("get", f"/distributions/{dist}", None),
+        ("get", f"/distributions/{dist}/releases", None),
+        ("get", f"/distributions/{dist}/find?q=juan", None),
+        ("post", "/distributions", {"delivery_id": 1}),
+        ("put", f"/distributions/{dist}/pack", {"items": [{"item_id": 1, "quantity": 1}]}),
+        ("post", f"/distributions/{dist}/releases", {"household_id": hid, "signature_file_id": "x"}),
+        ("post", f"/distributions/{dist}/walk-in", {"first_name": "Ab", "family_name": "Cd",
+                                                    "member_count": 1, "consent": True}),
+        ("post", f"/releases/{rel}/void", {"reason": "Nope"}),
+        ("get", f"/releases/{rel}/signature", None),
+        ("get", f"/releases/{rel}/photo", None),
+    ):
+        r = getattr(client, method)(path, headers=u, **({"json": body} if body else {}))
+        assert r.status_code == 403, (method, path, r.status_code)
 
 
 def test_walk_in_id_photo_is_the_reps_upload(api):

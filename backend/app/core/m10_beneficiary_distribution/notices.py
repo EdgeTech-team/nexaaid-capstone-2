@@ -51,3 +51,60 @@ def families_registered(db: Session, report_id: int, barangay_id: int) -> None:
             recent.title = _title(_count(recent.title) + 1, label)
             continue
         notify(db, uid, REGISTERED, _title(1, label), MESSAGE, ENTITY_REPORT, report_id)
+
+
+# ---------------------------------------------------------------------------
+# Distribution reports (phase 3). Ids and places only, never family names.
+# ---------------------------------------------------------------------------
+CSWS_ROLE = "CSWS Main Office"
+ENTITY_DISTRIBUTION = "distribution"
+
+
+def _place(db: Session, d) -> str:
+    return report_labels(db, [d.report_id]).get(d.report_id) or f"report #{d.report_id}"
+
+
+def distribution_submitted(db: Session, d) -> None:
+    for uid in user_ids_with_role(db, [CSWS_ROLE]):
+        notify(db, uid, "distribution_submitted", "Distribution report submitted",
+               f"Distribution #{d.distribution_id} ({_place(db, d)}) is ready for review.",
+               ENTITY_DISTRIBUTION, d.distribution_id)
+
+
+def distribution_resumed(db: Session, d) -> None:
+    for uid in user_ids_with_role(db, [CSWS_ROLE]):
+        notify(db, uid, "distribution_resumed", "Distribution resumed",
+               f"The barangay resumed distribution #{d.distribution_id} ({_place(db, d)}) "
+               "to hand out the held leftovers. It will be submitted again.",
+               ENTITY_DISTRIBUTION, d.distribution_id)
+
+
+def distribution_reviewed(db: Session, d) -> None:
+    reps = user_ids_with_role(db, [REP_ROLE], barangay_id=d.barangay_id)
+    if d.status == "Accepted":
+        event, title = "distribution_accepted", "Distribution report accepted"
+        body = f"CSWS Main Office accepted the report of distribution #{d.distribution_id} ({_place(db, d)})."
+    else:
+        event, title = "distribution_needs_clarification", "Distribution report needs clarification"
+        body = (f"CSWS Main Office asks about distribution #{d.distribution_id} ({_place(db, d)}): "
+                f"{d.review_note}")
+    for uid in reps:
+        notify(db, uid, event, title, body, ENTITY_DISTRIBUTION, d.distribution_id)
+
+
+def return_confirmed(db: Session, d) -> None:
+    for uid in user_ids_with_role(db, [REP_ROLE], barangay_id=d.barangay_id):
+        notify(db, uid, "distribution_return_confirmed", "Returned goods received",
+               f"CSWS Main Office counted the leftover returned from distribution "
+               f"#{d.distribution_id} ({_place(db, d)}).", ENTITY_DISTRIBUTION, d.distribution_id)
+
+
+def complaint_received(db: Session, complaint, household) -> None:
+    """CSWS Main Office only, never the barangay (spec section 6)."""
+    from core.reference_data.barangay_model import Barangay
+    b = db.get(Barangay, household.barangay_id)
+    for uid in user_ids_with_role(db, [CSWS_ROLE]):
+        notify(db, uid, "beneficiary_complaint", "Problem reported by a family",
+               f"{complaint.complaint_type} ({b.barangay_name if b else 'barangay'}), "
+               f"complaint {complaint.reference_no}.",
+               "beneficiary_complaint", complaint.complaint_id)

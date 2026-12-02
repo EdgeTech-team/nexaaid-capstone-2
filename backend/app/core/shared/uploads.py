@@ -99,6 +99,10 @@ PURPOSES = {
     "release_photo": Purpose(
         "private", IMAGES, ("Barangay Receiving Representative",), max_bytes=1024 * 1024,
     ),
+    # Module 10: optional proof photo on the distribution report.
+    "distribution_proof": Purpose(
+        "private", IMAGES, ("Barangay Receiving Representative",), max_bytes=1024 * 1024,
+    ),
 }
 
 # Module 10: once a household uses it, a beneficiary ID photo is marked
@@ -110,7 +114,7 @@ KEPT_WHEN_CLAIMED = ("beneficiary_id",)
 # Receipt). Never removed by a clean-up, even if they lost their owner.
 RECORD_PURPOSES = ("receipt_signature", "receipt_slip_photo",
                    # Module 10: part of a family's release record, kept like a receipt.
-                   "release_signature", "release_photo")
+                   "release_signature", "release_photo", "distribution_proof")
 
 
 def size_label(n: int) -> str:

@@ -5,7 +5,7 @@ m4 (normalize_ph_mobile), so a family's name and number follow the same
 rules as a donor's."""
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from core.m4_donation_management.physical_donation_schema import normalize_ph_mobile
 from core.shared.validators import clean_person_name, clean_text
@@ -192,3 +192,99 @@ class ReleaseIn(BaseModel):
     @classmethod
     def _override(cls, v):
         return None if v is None else clean_text(v, "Override reason", 3, 300)
+
+
+# ---------------------------------------------------------------- phase 3
+LeftoverAction = Literal["Held for next round", "Return to CSWS"]
+
+
+class SubmitIn(BaseModel):
+    """POST /distributions/{id}/submit (also after Needs clarification)."""
+    remarks: Optional[str] = Field(default=None, max_length=1000)
+    proof_photo_file_id: Optional[str] = Field(default=None, max_length=36)
+    leftover_action: Optional[LeftoverAction] = None
+
+    @field_validator("remarks")
+    @classmethod
+    def _remarks(cls, v):
+        return None if v is None or not v.strip() else clean_text(v, "Remarks", 2, 1000)
+
+
+class ReviewIn(BaseModel):
+    decision: Literal["Accepted", "Needs clarification"]
+    note: Optional[str] = None
+
+    @field_validator("note")
+    @classmethod
+    def _note(cls, v):
+        return None if v is None or not v.strip() else clean_text(v, "Note", 3, 500)
+
+
+class ReturnCountIn(BaseModel):
+    item_id: int
+    counted_quantity: int = Field(ge=0)
+    reason: Optional[str] = None
+
+    @field_validator("reason")
+    @classmethod
+    def _reason(cls, v):
+        return None if v is None or not v.strip() else clean_text(v, "Reason", 3, 300)
+
+
+class ConfirmReturnIn(BaseModel):
+    items: List[ReturnCountIn] = Field(min_length=1, max_length=50)
+
+    @field_validator("items")
+    @classmethod
+    def _unique(cls, v):
+        return _unique_items(v)
+
+
+class FamilyProofIn(BaseModel):
+    """Reference number plus the phone number OR the lookup PIN. The phone is
+    checked in the route (an invalid one is just a failed try, never a 422
+    that would tell the format apart from a wrong number)."""
+    reference_no: str = Field(min_length=1, max_length=40)
+    phone: Optional[str] = Field(default=None, max_length=30)
+    pin: Optional[str] = Field(default=None, max_length=10)
+
+    @field_validator("pin")
+    @classmethod
+    def _pin(cls, v):
+        return None if v is None or not v.strip() else v.strip()
+
+    @field_validator("phone")
+    @classmethod
+    def _phone_blank(cls, v):
+        return None if v is None or not v.strip() else v
+
+    @model_validator(mode="after")
+    def _one_proof(self):
+        if (self.phone is None) == (self.pin is None):
+            raise ValueError("Give your phone number or your PIN (one of them).")
+        return self
+
+
+class ComplaintIn(FamilyProofIn):
+    complaint_type: Literal["Not received", "Wrong quantity", "Claimed by someone else", "Other"]
+    note: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("note")
+    @classmethod
+    def _note(cls, v):
+        return None if v is None or not v.strip() else clean_text(v, "Note", 3, 500)
+
+    @model_validator(mode="after")
+    def _other_needs_note(self):
+        if self.complaint_type == "Other" and not self.note:
+            raise ValueError("Tell us what happened.")
+        return self
+
+
+class ResolveIn(BaseModel):
+    resolution_note: str
+
+    @field_validator("resolution_note")
+    @classmethod
+    def _note(cls, v):
+        return clean_text(v, "Resolution note", 3, 500)

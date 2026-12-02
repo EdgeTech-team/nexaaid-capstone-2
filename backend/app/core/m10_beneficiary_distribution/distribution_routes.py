@@ -12,6 +12,17 @@
     GET   /releases/{id}/signature | /photo      rep of that barangay, CSWS Main Office, Administrator
     PATCH /beneficiaries/{id}/phone              rep: add a phone later (audited)
 
+Phase 3:
+    GET   /distributions/{id}/report             the generated distribution report
+    POST  /distributions/{id}/submit             rep (Ongoing or Needs clarification)
+    POST  /distributions/{id}/review             CSWS Main Office: Accepted / Needs clarification
+    POST  /distributions/{id}/resume             rep: Accepted + held leftovers -> Ongoing
+    GET   /distributions/{id}/proof-photo        rep of that barangay, CSWS Main Office, Administrator
+    GET   /distribution-returns                  CSWS Main Office, Administrator
+    POST  /distribution-returns/{id}/confirm     CSWS Main Office: counted quantities
+    GET   /beneficiary-complaints                CSWS Main Office only
+    POST  /beneficiary-complaints/{id}/resolve   CSWS Main Office only
+
 Readers: the rep (own barangay), CSWS Main Office, the Administrator.
 """
 from typing import Optional
@@ -24,8 +35,11 @@ from core.m1_user_management.auth import require_role
 from core.m10_beneficiary_distribution import distributions as dist
 from core.m10_beneficiary_distribution import households as hh
 from core.m10_beneficiary_distribution.models import BeneficiaryRelease, Distribution
+from core.m10_beneficiary_distribution import lookup, reports
+from core.m10_beneficiary_distribution.models import BeneficiaryComplaint, DistributionReturn
 from core.m10_beneficiary_distribution.schemas import (
-    PackIn, PhoneIn, ReasonIn, ReleaseIn, StartIn, WalkInIn,
+    ConfirmReturnIn, PackIn, PhoneIn, ReasonIn, ReleaseIn, ResolveIn, ReviewIn, StartIn, SubmitIn,
+    WalkInIn,
 )
 from core.shared.database import get_db
 from core.shared.pagination import PageParams, paginate_query, set_total_header
@@ -35,9 +49,14 @@ from core.shared.uploads import EXTENSION, local_path
 router = APIRouter(prefix="/distributions", tags=["distributions"])
 release_router = APIRouter(prefix="/releases", tags=["distributions"])
 phone_router = APIRouter(prefix="/beneficiaries", tags=["beneficiaries"])
+return_router = APIRouter(prefix="/distribution-returns", tags=["distributions"])
+complaint_router = APIRouter(prefix="/beneficiary-complaints", tags=["beneficiaries"])
 
+# The CSWS Disaster Unit has no access here (manuscript 4.2: it does not
+# handle physical goods); it gets counts on its dashboard in phase 4.
 READERS = ("barangay_receiving_rep", "csws_main_office", "admin")
 REP = ("barangay_receiving_rep",)
+CSWS = ("csws_main_office",)
 
 
 @router.post("", status_code=201)
@@ -178,3 +197,113 @@ def add_phone(household_id: int, payload: PhoneIn, db: Session = Depends(get_db)
     db.commit()
     db.refresh(h)
     return hh.view(db, h)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: report, review, resume, returns, complaints
+# ---------------------------------------------------------------------------
+@router.get("/{distribution_id}/report")
+def distribution_report(distribution_id: int, db: Session = Depends(get_db),
+                        user=Depends(require_role(*READERS))):
+    return reports.report(db, dist.scoped(db, user, distribution_id))
+
+
+@router.post("/{distribution_id}/submit")
+def submit_distribution(distribution_id: int, payload: SubmitIn, db: Session = Depends(get_db),
+                        user=Depends(require_role(*REP))):
+    d = dist.scoped(db, user, distribution_id, lock=True)
+    reports.submit(db, user, d, payload)
+    db.commit()
+    db.refresh(d)
+    return reports.report(db, d)
+
+
+@router.post("/{distribution_id}/review")
+def review_distribution(distribution_id: int, payload: ReviewIn, db: Session = Depends(get_db),
+                        user=Depends(require_role(*CSWS))):
+    d = dist.scoped(db, user, distribution_id, lock=True)
+    reports.review(db, user, d, payload)
+    db.commit()
+    db.refresh(d)
+    return reports.report(db, d)
+
+
+@router.post("/{distribution_id}/resume")
+def resume_distribution(distribution_id: int, db: Session = Depends(get_db),
+                        user=Depends(require_role(*REP))):
+    d = dist.scoped(db, user, distribution_id, lock=True)
+    reports.resume(db, user, d)
+    db.commit()
+    db.refresh(d)
+    return reports.report(db, d)
+
+
+@router.get("/{distribution_id}/proof-photo")
+def proof_photo(distribution_id: int, db: Session = Depends(get_db),
+                user=Depends(require_role(*READERS))):
+    return _serve(db, dist.scoped(db, user, distribution_id).proof_photo_file_id)
+
+
+@return_router.get("")
+def list_returns(response: Response, status: Optional[str] = Query(None, max_length=20),
+                 page: PageParams = Depends(), db: Session = Depends(get_db),
+                 user=Depends(require_role("csws_main_office", "admin"))):
+    q = db.query(DistributionReturn)
+    if status:
+        q = q.filter(DistributionReturn.status == status)
+    rows, total = paginate_query(q, page, DistributionReturn.created_at.desc(),
+                                 DistributionReturn.return_id.desc())
+    set_total_header(response, page, total)
+    return [reports.return_view(db, r) for r in rows]
+
+
+@return_router.post("/{return_id}/confirm")
+def confirm_return(return_id: int, payload: ConfirmReturnIn, db: Session = Depends(get_db),
+                   user=Depends(require_role(*CSWS))):
+    r = reports.confirm_return(db, user, return_id, payload.items)
+    db.commit()
+    db.refresh(r)
+    return reports.return_view(db, r)
+
+
+@complaint_router.get("")
+def list_complaints(response: Response, status: Optional[str] = Query(None, max_length=20),
+                    barangay_id: Optional[int] = None, report_id: Optional[int] = None,
+                    page: PageParams = Depends(), db: Session = Depends(get_db),
+                    user=Depends(require_role(*CSWS))):
+    from core.m10_beneficiary_distribution.models import BeneficiaryHousehold
+    q = db.query(BeneficiaryComplaint).join(
+        BeneficiaryHousehold, BeneficiaryHousehold.household_id == BeneficiaryComplaint.household_id)
+    if status:
+        q = q.filter(BeneficiaryComplaint.status == status)
+    if barangay_id is not None:
+        q = q.filter(BeneficiaryHousehold.barangay_id == barangay_id)
+    if report_id is not None:
+        q = q.filter(BeneficiaryHousehold.report_id == report_id)
+    rows, total = paginate_query(q, page, BeneficiaryComplaint.created_at.desc(),
+                                 BeneficiaryComplaint.complaint_id.desc())
+    set_total_header(response, page, total)
+    return lookup.complaint_views(db, rows)
+
+
+@complaint_router.post("/{complaint_id}/resolve")
+def resolve_complaint(complaint_id: int, payload: ResolveIn, db: Session = Depends(get_db),
+                      user=Depends(require_role(*CSWS))):
+    from core.m4_donation_management.donation_expiry import now_utc
+    from core.shared.audit import log_action
+    c = (db.query(BeneficiaryComplaint).filter(BeneficiaryComplaint.complaint_id == complaint_id)
+         .with_for_update().populate_existing().first())
+    if c is None:
+        raise HTTPException(status_code=404, detail="Complaint not found")
+    if c.status == "Resolved":
+        raise HTTPException(status_code=409, detail="This complaint is already resolved.")
+    c.status = "Resolved"
+    c.resolution_note = payload.resolution_note
+    c.resolved_at = now_utc()
+    c.resolved_by_user_id = user.user_id
+    db.flush()
+    log_action(db, user, "RESOLVE COMPLAINT", "beneficiary_complaints", c.complaint_id,
+               old={"status": "Open"}, new={"status": "Resolved"})
+    db.commit()
+    db.refresh(c)
+    return lookup.complaint_views(db, [c])[0]

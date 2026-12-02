@@ -49,7 +49,7 @@ from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import households as hh
 from core.m10_beneficiary_distribution.models import (
     BeneficiaryClaimant, BeneficiaryHousehold, BeneficiaryRelease, BeneficiaryReleaseItem,
-    Distribution, DistributionPackItem,
+    Distribution, DistributionPackItem, DistributionReturn, DistributionReturnItem,
 )
 from core.reference_data.barangay_model import Barangay
 from core.reference_data.item_model import Item
@@ -105,6 +105,24 @@ def released(db: Session, distribution_id: int) -> dict:
     return {i: int(q or 0) for i, q in rows}
 
 
+def returned(db: Session, distribution_id: int) -> dict:
+    """item_id -> leftover sent back to CSWS (pending or confirmed returns;
+    a cancelled one does not count). It leaves the barangay's balance as
+    soon as the report says "Return to CSWS"."""
+    rows = (db.query(DistributionReturnItem.item_id, func.sum(DistributionReturnItem.expected_quantity))
+            .join(DistributionReturn, DistributionReturn.return_id == DistributionReturnItem.return_id)
+            .filter(DistributionReturn.distribution_id == distribution_id,
+                    DistributionReturn.status != "Cancelled")
+            .group_by(DistributionReturnItem.item_id).all())
+    return {i: int(q or 0) for i, q in rows}
+
+
+def balance(db: Session, d: Distribution) -> dict:
+    """item_id -> what the barangay still holds from this delivery."""
+    got, out, back = received(db, d.delivery), released(db, d.distribution_id), returned(db, d.distribution_id)
+    return {i: got[i] - out.get(i, 0) - back.get(i, 0) for i in got}
+
+
 def _items(db: Session, ids) -> dict:
     ids = set(ids)
     return {i.item_id: i for i in db.query(Item).filter(Item.item_id.in_(ids or {-1})).all()}
@@ -119,6 +137,7 @@ def families_served(db: Session, distribution_id: int) -> int:
 def view(db: Session, d: Distribution) -> dict:
     got = received(db, d.delivery)
     out = released(db, d.distribution_id)
+    back = returned(db, d.distribution_id)
     items = _items(db, set(got) | {p.item_id for p in d.pack_items})
     stock = [{
         "item_id": i,
@@ -126,7 +145,8 @@ def view(db: Session, d: Distribution) -> dict:
         "unit": items[i].unit_of_measure if i in items else None,
         "received": got[i],
         "released": out.get(i, 0),
-        "balance": got[i] - out.get(i, 0),
+        "returned": back.get(i, 0),
+        "balance": got[i] - out.get(i, 0) - back.get(i, 0),
     } for i in sorted(got)]
     balance = {s["item_id"]: s["balance"] for s in stock}
     pack = [{"item_id": p.item_id,
@@ -343,14 +363,13 @@ def record_release(db: Session, user, distribution_id: int, p) -> BeneficiaryRel
         if not d.pack_items:
             raise HTTPException(status_code=422, detail="Set the family pack, or list the items to release.")
         lines = [SimpleNamespace(item_id=x.item_id, quantity=x.quantity) for x in d.pack_items]
-    got = received(db, d.delivery)
-    out = released(db, d.distribution_id)
-    names = _items(db, got)
+    left_by_item = balance(db, d)
+    names = _items(db, left_by_item)
     for line in lines:
-        if line.item_id not in got:
+        if line.item_id not in left_by_item:
             raise HTTPException(status_code=422, detail="Release only items of this delivery.")
     for line in lines:
-        left = got[line.item_id] - out.get(line.item_id, 0)
+        left = left_by_item[line.item_id]
         if line.quantity > left:
             item = names.get(line.item_id)
             name = item.item_name if item else f"Item #{line.item_id}"
@@ -463,7 +482,7 @@ def walk_in(db: Session, user, d: Distribution, p) -> tuple:
     _ongoing(d, "walk-ins can be registered")
     if hh.is_closed(db, d.report_id):
         raise HTTPException(status_code=409,
-                            detail="The beneficiary list of this report is closed. Ask CSWS to reopen it.")
+                            detail="The beneficiary list for this report is closed. Ask CSWS Main Office to reopen it.")
     hh.check_sitio(db, d.barangay_id, p.sitio_id)
     photo = hh.claim_id_photo(db, p.id_photo, user) if p.id_photo is not None else None
     pin = None if p.phone else hh.new_pin()
@@ -472,6 +491,7 @@ def walk_in(db: Session, user, d: Distribution, p) -> tuple:
                            member_count=p.member_count, claimants=p.claimants)
     h = hh.create_household(db, data, photo, phone=p.phone,
                             pin_hash=hh.pin_hash(pin) if pin else None, walk_in_by=user)
+    h.registered_distribution_id = d.distribution_id
     if not h.flagged:
         h.status = "Verified"
         h.verified_at = now_utc()

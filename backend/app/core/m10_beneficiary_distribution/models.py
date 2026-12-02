@@ -123,6 +123,13 @@ class BeneficiaryHousehold(Base):
         ForeignKey("users.user_id", ondelete="SET NULL", name="fk_beneficiary_households_registered_by"),
         nullable=True,
     )
+    # Phase 3: the distribution a walk-in was registered at (the report counts them).
+    registered_distribution_id = Column(
+        Integer,
+        ForeignKey("distributions.distribution_id", ondelete="SET NULL",
+                   name="fk_beneficiary_households_registered_distribution"),
+        nullable=True,
+    )
     verified_at = Column(TIMESTAMP(timezone=True), nullable=True)
     verified_by_user_id = Column(
         Integer,
@@ -230,6 +237,10 @@ class Distribution(Base):
         ),
         Index("ix_distributions_report_id", "report_id"),
         Index("ix_distributions_barangay_id", "barangay_id"),
+        CheckConstraint(
+            "leftover_action IS NULL OR leftover_action IN ('Held for next round', 'Return to CSWS')",
+            name="chk_distributions_leftover_action",
+        ),
     )
 
     distribution_id = Column(Integer, primary_key=True)
@@ -255,6 +266,29 @@ class Distribution(Base):
         nullable=True,
     )
     started_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+    # Phase 3 (migration c3d5e7f9a1b4): the distribution report.
+    remarks = Column(Text, nullable=True)
+    proof_photo_file_id = Column(
+        String(36),
+        ForeignKey("uploads.file_id", ondelete="RESTRICT", name="fk_distributions_proof_photo"),
+        nullable=True,
+    )
+    # What happens to stock left over: NULL when nothing is left.
+    leftover_action = Column(String(30), nullable=True)
+    submitted_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    submitted_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_distributions_submitted_by"),
+        nullable=True,
+    )
+    reviewed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    reviewed_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_distributions_reviewed_by"),
+        nullable=True,
+    )
+    review_note = Column(Text, nullable=True)
 
     pack_items = relationship(
         "DistributionPackItem", back_populates="distribution", cascade="all, delete-orphan",
@@ -403,3 +437,135 @@ class BeneficiaryReleaseItem(Base):
     quantity = Column(Integer, nullable=False)
 
     release = relationship("BeneficiaryRelease", back_populates="items")
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 (migration c3d5e7f9a1b4): leftover returns and complaints
+# ---------------------------------------------------------------------------
+class DistributionReturn(Base):
+    """Leftover stock the barangay sends back to CSWS ("Return to CSWS").
+
+    Pending when the distribution is submitted; CSWS Main Office confirms it
+    with what it counted, and only then are the goods added back to the
+    report's inventory (m5 add_to_stock, under its row lock). Cancelled when
+    the rep changes the leftover choice before the report is accepted. At
+    most one Pending return per distribution (partial unique index)."""
+    __tablename__ = "distribution_returns"
+    __table_args__ = (
+        CheckConstraint("status IN ('Pending', 'Confirmed', 'Cancelled')",
+                        name="chk_distribution_returns_status"),
+        Index("uq_distribution_returns_pending", "distribution_id", unique=True,
+              postgresql_where=text("status = 'Pending'"),
+              sqlite_where=text("status = 'Pending'")),
+        Index("ix_distribution_returns_status", "status"),
+    )
+
+    return_id = Column(Integer, primary_key=True)
+    distribution_id = Column(
+        Integer,
+        ForeignKey("distributions.distribution_id", ondelete="RESTRICT",
+                   name="fk_distribution_returns_distribution_id"),
+        nullable=False,
+    )
+    report_id = Column(
+        Integer,
+        ForeignKey("disaster_reports.report_id", ondelete="RESTRICT",
+                   name="fk_distribution_returns_report_id"),
+        nullable=False,
+    )
+    status = Column(String(20), nullable=False, server_default="Pending")
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    created_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_distribution_returns_created_by"),
+        nullable=True,
+    )
+    confirmed_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    confirmed_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_distribution_returns_confirmed_by"),
+        nullable=True,
+    )
+    cancelled_at = Column(TIMESTAMP(timezone=True), nullable=True)
+
+    items = relationship("DistributionReturnItem", back_populates="ret", cascade="all, delete-orphan",
+                         order_by="DistributionReturnItem.item_id")
+    distribution = relationship("Distribution")
+
+
+class DistributionReturnItem(Base):
+    __tablename__ = "distribution_return_items"
+    __table_args__ = (
+        UniqueConstraint("return_id", "item_id", name="uq_distribution_return_items_item"),
+        CheckConstraint("expected_quantity > 0", name="chk_distribution_return_items_expected"),
+        CheckConstraint("counted_quantity IS NULL OR counted_quantity >= 0",
+                        name="chk_distribution_return_items_counted"),
+        CheckConstraint("counted_quantity IS NULL OR counted_quantity = expected_quantity"
+                        " OR discrepancy_reason IS NOT NULL",
+                        name="chk_distribution_return_items_reason"),
+    )
+
+    return_item_id = Column(Integer, primary_key=True)
+    return_id = Column(
+        Integer,
+        ForeignKey("distribution_returns.return_id", ondelete="CASCADE",
+                   name="fk_distribution_return_items_return_id"),
+        nullable=False,
+    )
+    item_id = Column(
+        Integer,
+        ForeignKey("items.item_id", ondelete="RESTRICT", name="fk_distribution_return_items_item_id"),
+        nullable=False,
+    )
+    expected_quantity = Column(Integer, nullable=False)     # the balance when submitted
+    counted_quantity = Column(Integer, nullable=True)       # what CSWS counted on arrival
+    discrepancy_reason = Column(Text, nullable=True)
+
+    ret = relationship("DistributionReturn", back_populates="items")
+
+
+COMPLAINT_TYPES = ("Not received", "Wrong quantity", "Claimed by someone else", "Other")
+
+
+class BeneficiaryComplaint(Base):
+    """"Report a problem" from the public status page. Goes to CSWS Main
+    Office only, never to the barangay."""
+    __tablename__ = "beneficiary_complaints"
+    __table_args__ = (
+        CheckConstraint(
+            "complaint_type IN ('Not received', 'Wrong quantity', 'Claimed by someone else', 'Other')",
+            name="chk_beneficiary_complaints_type",
+        ),
+        CheckConstraint("status IN ('Open', 'Resolved')", name="chk_beneficiary_complaints_status"),
+        CheckConstraint("status <> 'Resolved' OR resolution_note IS NOT NULL",
+                        name="chk_beneficiary_complaints_resolution"),
+        Index("ix_beneficiary_complaints_status", "status"),
+        Index("ix_beneficiary_complaints_household_id", "household_id"),
+    )
+
+    complaint_id = Column(Integer, primary_key=True)
+    household_id = Column(
+        Integer,
+        ForeignKey("beneficiary_households.household_id", ondelete="RESTRICT",
+                   name="fk_beneficiary_complaints_household_id"),
+        nullable=False,
+    )
+    complaint_type = Column(String(30), nullable=False)
+    note = Column(Text, nullable=True)
+    status = Column(String(20), nullable=False, server_default="Open")
+    resolution_note = Column(Text, nullable=True)
+    resolved_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    resolved_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_beneficiary_complaints_resolved_by"),
+        nullable=True,
+    )
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+    household = relationship("BeneficiaryHousehold")
+
+    @property
+    def reference_no(self):
+        if self.complaint_id is None or self.created_at is None:
+            return None
+        return f"CP-{self.created_at.year}-{self.complaint_id:06d}"

@@ -262,6 +262,9 @@ def test_id_photo_for_staff_of_that_barangay(api):
     # Main Office; not the Disaster Unit, not the Administrator.
     for who in ("unit", "admin", "donor"):
         assert client.get(f"/beneficiaries/{hid}/id-photo", headers=t[who]).status_code == 403
+    # The Administrator still sees whether there is a photo, not the image.
+    assert _get(client, t, hid, "admin")["has_id_photo"] is True
+    assert _get(client, t, hid, "admin")["id_photo_deleted"] is False
 
 
 def test_disaster_unit_reads_lists_but_cannot_act(api):

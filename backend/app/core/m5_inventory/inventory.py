@@ -3,6 +3,8 @@
 Stock rule used everywhere:
     stock(item, report) = sum(received_goods.actual_quantity)
                         - sum(delivery_items.quantity)
+                        + leftover returned by a barangay and confirmed by
+                          CSWS Main Office (Module 10, counted quantity)
 Goods enter when CSWS receives them (UC-CM1) and leave when a delivery is
 prepared (5.1.4). CMO confirmation (UC-C1) and its revert change the
 donation's status only, never the stock.
@@ -77,6 +79,20 @@ def expected_stock(db: Session) -> dict:
         stock[(item_id, report_id)] = stock.get((item_id, report_id), 0) + int(qty or 0)
     for item_id, report_id, qty in delivered:
         stock[(item_id, report_id)] = stock.get((item_id, report_id), 0) - int(qty or 0)
+    # Module 10: leftover a barangay returned and CSWS Main Office counted
+    # back in (distribution_returns, Confirmed). Without this a rebuild
+    # would take confirmed returns out of the inventory again.
+    from core.m10_beneficiary_distribution.models import DistributionReturn, DistributionReturnItem
+    returned = (
+        db.query(DistributionReturnItem.item_id, DistributionReturn.report_id,
+                 func.sum(DistributionReturnItem.counted_quantity))
+        .join(DistributionReturn, DistributionReturn.return_id == DistributionReturnItem.return_id)
+        .filter(DistributionReturn.status == "Confirmed")
+        .group_by(DistributionReturnItem.item_id, DistributionReturn.report_id)
+        .all()
+    )
+    for item_id, report_id, qty in returned:
+        stock[(item_id, report_id)] = stock.get((item_id, report_id), 0) + int(qty or 0)
     return stock
 
 

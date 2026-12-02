@@ -28,10 +28,10 @@ from core.m1_user_management.auth import require_role
 from core.m2_disaster_reporting.report_model import DisasterReport
 from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import households as hh
-from core.m10_beneficiary_distribution import limits, notices
+from core.m10_beneficiary_distribution import limits, lookup, notices
 from core.m10_beneficiary_distribution.models import BeneficiaryHousehold, BeneficiaryReportClosure
 from core.m10_beneficiary_distribution.schemas import (
-    HouseholdStatus, MergeIn, ReasonIn, RegistrationIn,
+    ComplaintIn, FamilyProofIn, HouseholdStatus, MergeIn, ReasonIn, RegistrationIn,
 )
 from core.shared.database import get_db
 from core.shared.pagination import PageParams, paginate_query, set_total_header
@@ -96,6 +96,23 @@ def open_reports(barangay_id: int, db: Session = Depends(get_db)):
     labels = report_labels(db, {r.report_id for r in reports})
     return [{"report_id": r.report_id, "label": labels.get(r.report_id), "created_at": r.created_at}
             for r in reports]
+
+
+@public_router.post("/status")
+def relief_status(payload: FamilyProofIn, db: Session = Depends(get_db)):
+    """"Check my relief status": reference number + phone, or + PIN. A POST,
+    so the phone number never lands in an access log's query string."""
+    return lookup.status(db, lookup.identify(db, payload))
+
+
+@public_router.post("/complaints", status_code=201)
+def report_problem(payload: ComplaintIn, db: Session = Depends(get_db)):
+    """"Report a problem": goes to CSWS Main Office only, never the barangay."""
+    h = lookup.identify(db, payload)
+    c = lookup.complain(db, h, payload)
+    db.commit()
+    return {"complaint_id": c.complaint_id, "reference_no": c.reference_no, "status": c.status,
+            "message": "Thank you. CSWS Main Office will look into it. Check your relief status for updates."}
 
 
 # ---------------------------------------------------------------------------

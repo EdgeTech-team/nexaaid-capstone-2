@@ -2,6 +2,7 @@
 
     stock(item, report) = sum(received_goods.actual_quantity)
                         - sum(delivery_items.quantity)
+                        + confirmed leftover returns from barangays (Module 10)
 
 DRY RUN by default: prints every (item, report) where the inventory table
 disagrees, and writes nothing (the transaction is READ ONLY on Postgres).

@@ -39,7 +39,8 @@ from core.m10_beneficiary_distribution.routes import (
     public_router as beneficiary_public_router, router as beneficiary_router,
 )
 from core.m10_beneficiary_distribution.distribution_routes import (
-    phone_router as beneficiary_phone_router, release_router, router as distribution_router,
+    complaint_router as beneficiary_complaint_router, phone_router as beneficiary_phone_router,
+    release_router, return_router as distribution_return_router, router as distribution_router,
 )
 
 from core.shared.config import settings
@@ -162,6 +163,8 @@ app.include_router(beneficiary_router)          # M10 beneficiaries (rep / CSWS)
 app.include_router(beneficiary_phone_router)    # M10 PATCH /beneficiaries/{id}/phone
 app.include_router(distribution_router)         # M10 distributions, releases
 app.include_router(release_router)              # M10 void, signature / photo
+app.include_router(distribution_return_router)  # M10 leftover returns (CSWS Main Office)
+app.include_router(beneficiary_complaint_router)  # M10 complaints (CSWS Main Office)
 
 # F-21: the real client address behind Render's proxy (core/shared/client_ip.py).
 # Added last, so it runs first.
