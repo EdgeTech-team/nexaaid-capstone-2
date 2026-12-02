@@ -233,3 +233,36 @@ def test_script_skips_rows_that_would_go_negative(api):
         db.close()
     assert any("below zero" in l for l in lines)
     assert _stock(1, rid) == 10                                                 # left alone
+
+
+# --------------------------------- cancelled deliveries (rebuild formula fix)
+def test_rebuild_ignores_items_of_cancelled_deliveries(api):
+    """Cancelling a delivery puts its goods back in stock
+    (core/m8_delivery_tracking/delivery_problems.py), so the rebuild formula
+    must not subtract them: a report with a cancelled delivery rebuilds to
+    the same stock as the live inventory."""
+    client, t = api
+    rid = _report(client, t)
+    _receive(client, t, _donate(client, t, rid, qty=100), 100)
+    kept = ok(client.post("/deliveries/", headers=t["csws"], json={
+        "report_id": rid, "destination_barangay_id": 1, "delivery_date": "2026-10-06T08:00:00",
+        "items": [{"item_id": 1, "quantity": 30}]}), 201)
+    gone = ok(client.post("/deliveries/", headers=t["csws"], json={
+        "report_id": rid, "destination_barangay_id": 1, "delivery_date": "2026-10-06T08:00:00",
+        "items": [{"item_id": 1, "quantity": 25}]}), 201)
+    assert _stock(1, rid) == 45
+    ok(client.post(f"/deliveries/{gone['delivery_id']}/cancel", headers=t["csws"],
+                   json={"reason": "Road closed by flooding"}))
+    assert _stock(1, rid) == 70                       # the 25 came back
+    assert kept["delivery_id"] != gone["delivery_id"]
+
+    db = database.SessionLocal()
+    try:
+        assert expected_stock(db)[(1, rid)] == 70
+        assert stock_differences(db) == []
+        lines = []
+        assert rebuild_inventory.run(db, apply=False, out=lines.append) == 0
+        db.rollback()
+    finally:
+        db.close()
+    assert _stock(1, rid) == 70

@@ -1,7 +1,7 @@
 """Rebuild the inventory table from its source records (5.1.3).
 
     stock(item, report) = sum(received_goods.actual_quantity)
-                        - sum(delivery_items.quantity)
+                        - sum(delivery_items.quantity), cancelled deliveries left out
                         + confirmed leftover returns from barangays (Module 10)
 
 DRY RUN by default: prints every (item, report) where the inventory table

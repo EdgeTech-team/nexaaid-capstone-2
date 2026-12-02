@@ -2,7 +2,7 @@
 
 Stock rule used everywhere:
     stock(item, report) = sum(received_goods.actual_quantity)
-                        - sum(delivery_items.quantity)
+                        - sum(delivery_items.quantity), cancelled deliveries left out
                         + leftover returned by a barangay and confirmed by
                           CSWS Main Office (Module 10, counted quantity)
 Goods enter when CSWS receives them (UC-CM1) and leave when a delivery is
@@ -71,6 +71,8 @@ def expected_stock(db: Session) -> dict:
     delivered = (
         db.query(DeliveryItem.item_id, Delivery.report_id, func.sum(DeliveryItem.quantity))
         .join(Delivery, Delivery.delivery_id == DeliveryItem.delivery_id)
+        # A cancelled delivery's goods went back to stock (delivery_problems.py).
+        .filter(Delivery.status != "Cancelled")
         .group_by(DeliveryItem.item_id, Delivery.report_id)
         .all()
     )
