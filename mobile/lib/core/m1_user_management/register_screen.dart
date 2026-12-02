@@ -328,10 +328,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
         password: password,
         keyboardType: type,
         maxLines: maxLines,
-        textCapitalization: name
-            ? TextCapitalization.words
-            : TextCapitalization.none,
-        inputFormatters: name ? nameFormatters : formatters,
+        textCapitalization: TextCapitalization.none,
+        inputFormatters: name ? registrationNameFormatters : formatters,
         autofillHints: autofill,
         validator: (_) => _rules[key]?.call(),
         onChanged: _changed,
@@ -660,6 +658,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       'Email',
       icon: Icons.mail_outline,
       type: TextInputType.emailAddress,
+      formatters: registrationEmailFormatters,
       autofill: const [AutofillHints.email],
     ),
     _text(
@@ -788,7 +787,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     flex: 2,
                     child: last
                         ? AppButton(
-                            widget.org ? 'Submit registration' : 'Create account',
+                            widget.org
+                                ? 'Submit registration'
+                                : 'Create account',
                             key: const ValueKey('register-button'),
                             onPressed: _valid && !busy ? _submit : null,
                             loading: busy,

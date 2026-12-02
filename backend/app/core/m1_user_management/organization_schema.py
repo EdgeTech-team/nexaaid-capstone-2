@@ -7,7 +7,7 @@ from core.m1_user_management.names import capitalize_org_words
 from core.m1_user_management.passwords import validate_password_strength
 from core.m1_user_management.usernames import clean_username
 from core.shared.validators import (
-    clean_email, clean_org_name, clean_ph_mobile, clean_registration_no, clean_text,
+    clean_registration_email, clean_org_name, clean_ph_mobile, clean_registration_no, clean_text,
 )
 from core.shared.upload_schema import UploadRef
 from core.m1_user_management.user_schema import clean_name
@@ -144,7 +144,7 @@ class OrganizationRegisterRequest(BaseModel):
 
     @field_validator("contact_email")
     @classmethod
-    def _ce(cls, v): return clean_email(str(v))
+    def _ce(cls, v): return clean_registration_email(str(v))
 
     # Optional here, but a filled one must follow the username rules and is
     # saved in lowercase.

@@ -6,9 +6,11 @@ from pydantic import BaseModel, EmailStr, Field, field_validator, model_validato
 
 from core.m1_user_management.names import capitalize_words
 from core.m1_user_management.passwords import validate_password_strength
-from core.shared.validators import clean_email, clean_employee_id, clean_person_name, clean_ph_mobile
 from core.shared.upload_schema import UploadRef
-from core.shared.validators import clean_email, clean_employee_id, clean_person_name, clean_ph_mobile, clean_text
+from core.shared.validators import (
+    clean_email, clean_employee_id, clean_person_name, clean_ph_mobile,
+    clean_registration_email, clean_text,
+)
 
 # UC-D1 step 3: kinds of valid ID a donor may upload (stored in users.id_type).
 # D1: the ID type is no longer asked during registration. The list and the
@@ -64,7 +66,7 @@ class DonorRegisterRequest(BaseModel):
 
     @field_validator("email")
     @classmethod
-    def _em(cls, v): return clean_email(str(v))
+    def _em(cls, v): return clean_registration_email(str(v))
 
     @field_validator("contact_number")
     @classmethod

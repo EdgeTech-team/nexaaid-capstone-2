@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../shared/kept_views.dart';
 import '../shared/app_routes.dart';
@@ -8,10 +9,12 @@ import '../shared/api.dart';
 import 'account_detail_screen.dart';
 import 'account_form.dart' show AccountsScreen;
 import '../m5_inventory/csws_screens.dart' show ActivityList;
-import '../m4_donation_management/donation_info.dart' show BarangayDonationInfoScreen;
+import '../m4_donation_management/donation_info.dart'
+    show BarangayDonationInfoScreen;
 import '../shared/private_file_view.dart';
 import '../shared/paginated_list.dart';
-import '../m4_donation_management/paged_donation_entries.dart' show searchDebounce;
+import '../m4_donation_management/paged_donation_entries.dart'
+    show searchDebounce;
 import '../shared/widgets.dart';
 import '../m4_donation_management/entry_report_views.dart';
 import '../shared/home_nav.dart';
@@ -223,8 +226,10 @@ class _UsersScreenState extends State<UsersScreen> {
   String role = '';
   String q = '';
   late String status = widget.status;
+  final _pageSizeController = TextEditingController(text: '10');
+  String? _pageSizeError;
 
-  // NF-003: 20 accounts per page; role, status and search are filtered by
+  // NF-003: role, status and search are filtered by
   // the server (GET /admin/users with limit / offset).
   late final PagedController _list = PagedController(fetch: _fetch());
 
@@ -246,8 +251,19 @@ class _UsersScreenState extends State<UsersScreen> {
     _list.refresh(fetch: _fetch());
   }
 
+  void _applyPageSize() {
+    final size = int.tryParse(_pageSizeController.text.trim());
+    if (size == null || size < 1 || size > 100) {
+      setState(() => _pageSizeError = 'Enter a number from 1 to 100');
+      return;
+    }
+    setState(() => _pageSizeError = null);
+    unawaited(_list.setPageSize(size));
+  }
+
   @override
   void dispose() {
+    _pageSizeController.dispose();
     _list.dispose();
     super.dispose();
   }
@@ -322,6 +338,33 @@ class _UsersScreenState extends State<UsersScreen> {
                 ],
                 onChanged: (v) => _filter(() => status = v ?? 'all'),
               ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            SizedBox(
+              width: 180,
+              child: TextField(
+                key: const ValueKey('accounts-page-size'),
+                controller: _pageSizeController,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: 'Rows per page',
+                  helperText: '1–100 (API maximum)',
+                  errorText: _pageSizeError,
+                  isDense: true,
+                ),
+                onSubmitted: (_) => _applyPageSize(),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              key: const ValueKey('accounts-page-size-apply'),
+              onPressed: _applyPageSize,
+              child: const Text('Apply'),
             ),
           ],
         ),

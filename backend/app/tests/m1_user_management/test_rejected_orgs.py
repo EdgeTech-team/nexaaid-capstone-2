@@ -10,7 +10,7 @@ def test_organization_review_can_be_toggled(api):
     org = ok(
         client.post(
             "/auth/register/organization",
-            json=org_payload(client, "review-test@relief.ph"),
+            json=org_payload(client, "review_test@relief.ph"),
         ),
         201,
     )
@@ -20,7 +20,7 @@ def test_organization_review_can_be_toggled(api):
     login = client.post(
         "/token",
         data={
-            "username": "review-test@relief.ph",
+            "username": "review_test@relief.ph",
             "password": STRONG_PASSWORD,
         },
     )
