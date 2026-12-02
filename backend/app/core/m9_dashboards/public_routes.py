@@ -107,6 +107,9 @@ def public_reports(db: Session = Depends(get_db)):
 
     # Per-item progress for every report in a few queries (Oct 2026).
     progress = progress_for_reports(db, rows)
+    # Module 10: families served per report (a count, never names).
+    from core.m10_beneficiary_distribution.figures import served_by_report
+    served = served_by_report(db, [r.report_id for r in rows])
     out = []
     for r in rows:
         f = r.fulfillment
@@ -135,6 +138,7 @@ def public_reports(db: Session = Depends(get_db)):
             "fulfillment_percentage": float(f.fulfillment_percentage) if f else 0.0,
             # One line per need: needed / pledged / confirmed / delivered.
             "needs": progress[r.report_id]["needs"],
+            "families_served": served.get(r.report_id, 0),
         })
     return out
 
@@ -192,7 +196,16 @@ def public_stats(db: Session = Depends(get_db)):
         "barangays": row.barangays or 0,
         "donations_received": row.donations_received or 0,
         "deliveries_completed": row.deliveries_completed or 0,
+        "families_served": _families_served(db),
     }
+
+
+def _families_served(db: Session) -> int:
+    """Module 10: families that received goods for any validated report."""
+    from core.m10_beneficiary_distribution.figures import served_by_report
+    ids = [rid for (rid,) in db.query(DisasterReport.report_id).filter(
+        DisasterReport.status == "Validated", DisasterReport.deleted_at.is_(None))]
+    return sum(served_by_report(db, ids).values())
 
 @router.get("/recent-deliveries")
 def public_recent_deliveries(db: Session = Depends(get_db)):

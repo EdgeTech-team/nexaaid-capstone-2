@@ -1327,7 +1327,12 @@ def my_donations(
     for d in donations:
         by_status[d.status] = by_status.get(d.status, 0) + 1
 
+    # Module 10: "A delivery carrying your donation reached N families in X."
+    from core.m10_beneficiary_distribution.figures import families_reached
+    reached = families_reached(db, [d.donation_id for d in donations])
+
     return {
+        "families_reached": reached,
         "profile": {
             "name": f"{current_user.first_name} {current_user.last_name}".strip(),
             "email": current_user.email,

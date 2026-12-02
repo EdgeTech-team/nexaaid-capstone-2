@@ -21,7 +21,8 @@ from core.shared.database import get_db
 from core.shared.storage import get_storage
 from core.shared.uploads import (
     EXTENSION, LABEL, MAX_BYTES, MAX_UNCLAIMED_BYTES, PDF, PURPOSES, clean_image, file_url,
-    hash_token, local_path, purge_unclaimed, read_limited, size_label, sniff, unclaimed_bytes,
+    hash_token, local_path, purge_unclaimed, read_limited, run_retention_jobs, size_label, sniff,
+    unclaimed_bytes,
 )
 
 from core.shared.upload_model import Upload, UploadBlob
@@ -76,6 +77,7 @@ def upload_file(
         # F-14: uploads made before login (registration) are cleaned up once
         # they can no longer be claimed, and refused while too many wait.
         purge_unclaimed(db)
+        run_retention_jobs(db)  # Module 10: ID photos past their retention period
         db.commit()  # keep the clean-up even if this upload is refused below
         if unclaimed_bytes(db) + len(data) > MAX_UNCLAIMED_BYTES:
             raise HTTPException(

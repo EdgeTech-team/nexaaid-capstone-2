@@ -29,6 +29,7 @@ from core.m2_disaster_reporting.report_model import DisasterReport
 from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import households as hh
 from core.m10_beneficiary_distribution import limits, lookup, notices
+from core.m10_beneficiary_distribution import retention  # noqa: F401  (registers the ID-photo clean-up)
 from core.m10_beneficiary_distribution.models import BeneficiaryHousehold, BeneficiaryReportClosure
 from core.m10_beneficiary_distribution.schemas import (
     ComplaintIn, FamilyProofIn, HouseholdStatus, MergeIn, ReasonIn, RegistrationIn,

@@ -44,7 +44,7 @@ from core.notifications.notifications import notify_event
 from core.m4_donation_management.physical_donation_model import PhysicalDonation
 from core.m4_donation_management.donation_additions import is_removed
 from core.m4_donation_management.physical_donation_schema import MANILA, decode_pickup_dates, pickup_rules
-from core.shared.uploads import purge_unclaimed
+from core.shared.uploads import purge_unclaimed, run_retention_jobs
 
 OPEN = "Pending"
 CLOSED = ("Expired", "Cancelled")
@@ -247,6 +247,8 @@ def expire_overdue(db: Session, now: Optional[datetime] = None) -> dict:
         "reminded_entries": len(reminded),
         # F-14: the same job deletes registration uploads nobody claimed.
         "purged_uploads": purge_unclaimed(db),
+        # Module 10 (and any other registered job): e.g. "purged_id_photos".
+        **run_retention_jobs(db),
     }
 
 

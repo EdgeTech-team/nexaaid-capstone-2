@@ -173,7 +173,12 @@ def csws_main_dashboard(
         # Overdue donations leave the pending counts; at most once a minute
         # (each run touches every pending donation).
         cached("expire_overdue", 60, lambda: expire_overdue(db))
-        return overview(db)
+        out = overview(db)
+        # Module 10: families served per barangay and per disaster event,
+        # returns pending, complaints and reports to review (counts only).
+        from core.m10_beneficiary_distribution.figures import csws_summary
+        out["beneficiaries"] = csws_summary(db)
+        return out
 
     # Requests that arrive together share one answer, reused for 10 s.
     return cached("overview", 10, fresh)
@@ -236,7 +241,28 @@ def barangay_dashboard(
             for d in sorted(donations, key=lambda d: -d.donation_id)[:20]
         ],
         "acknowledged_deliveries": sorted(d.delivery_id for d in deliveries if d.delivery_id in acked),
+        # Module 10: "X of Y families served" for this barangay, per report.
+        "beneficiaries": _barangay_beneficiaries(db, own),
     }
+
+
+def _barangay_beneficiaries(db: Session, barangay_id: int) -> dict:
+    from core.m10_beneficiary_distribution.figures import barangay_summary
+    return barangay_summary(db, barangay_id)
+
+
+@router.get("/beneficiaries")
+def beneficiary_figures(
+    db: Session = Depends(get_db),
+    user=Depends(require_role("csws_disaster_unit", "csws_main_office", "admin")),
+):
+    """Module 10 (manuscript 4.1, "fulfillment progress per report" and
+    "affectee-related summaries"): families served / affected families /
+    registered / verified, per report and per disaster event. Counts only:
+    no names, phone numbers or reference numbers. The rep sees its own
+    barangay's figures on /dashboard/barangay."""
+    from core.m10_beneficiary_distribution.figures import unit_summary
+    return unit_summary(db)
 
 
 @router.get("/admin")

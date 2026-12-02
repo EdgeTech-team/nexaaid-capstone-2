@@ -331,6 +331,23 @@ def purge_unclaimed(db: Session, older_than: timedelta = PURGE_UNCLAIMED_AFTER) 
     return len(rows)
 
 
+# Retention jobs other modules register (Module 10: beneficiary ID photos
+# after the retention period). They run with purge_unclaimed: on every
+# upload made before login and in the donation expiry job, so no scheduler
+# is needed. Each job deletes what it must, does not commit, and returns
+# how many it deleted.
+_RETENTION_JOBS: dict = {}
+
+
+def register_retention_job(name: str, job) -> None:
+    _RETENTION_JOBS[name] = job
+
+
+def run_retention_jobs(db: Session) -> dict:
+    """{job name: how many deleted} for every registered job."""
+    return {name: job(db) for name, job in _RETENTION_JOBS.items()}
+
+
 def unclaimed_bytes(db: Session) -> int:
     """F-14: total size of the files still waiting to be claimed."""
     return int(
