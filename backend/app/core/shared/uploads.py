@@ -87,7 +87,16 @@ PURPOSES = {
     "receipt_slip_photo": Purpose(
         "private", IMAGES, RECEIPT_SIGNERS, max_bytes=1024 * 1024,
     ),
+    # Module 10: the family head's valid ID, from the landing page (no
+    # account) or from the rep entering a walk-in. Served only through
+    # GET /beneficiaries/{id}/id-photo; deleted by the retention clean-up.
+    "beneficiary_id": Purpose("private", IMAGES, None, max_bytes=3 * 1024 * 1024),
 }
+
+# Module 10: once a household uses it, a beneficiary ID photo is marked
+# claimed but stays ownerless (the family has no account). The unclaimed
+# purge leaves those alone; the retention clean-up deletes them instead.
+KEPT_WHEN_CLAIMED = ("beneficiary_id",)
 
 # J2 / NF-015: files that are part of an official record (an Acknowledgment
 # Receipt). Never removed by a clean-up, even if they lost their owner.
@@ -293,7 +302,8 @@ def purge_unclaimed(db: Session, older_than: timedelta = PURGE_UNCLAIMED_AFTER) 
     rows = (
         db.query(Upload.upload_id, Upload.storage_key)
         .filter(Upload.owner_user_id.is_(None), Upload.created_at < cutoff,
-                Upload.purpose.notin_(RECORD_PURPOSES))
+                Upload.purpose.notin_(RECORD_PURPOSES),
+                ~(Upload.purpose.in_(KEPT_WHEN_CLAIMED) & Upload.claimed_at.isnot(None)))
         .all()
     )
     if not rows:
@@ -311,6 +321,8 @@ def unclaimed_bytes(db: Session) -> int:
     """F-14: total size of the files still waiting to be claimed."""
     return int(
         db.query(func.coalesce(func.sum(Upload.size_bytes), 0))
-        .filter(Upload.owner_user_id.is_(None))
+        .filter(Upload.owner_user_id.is_(None),
+                # Module 10: ID photos a household already uses are not waiting.
+                ~(Upload.purpose.in_(KEPT_WHEN_CLAIMED) & Upload.claimed_at.isnot(None)))
         .scalar()
     )

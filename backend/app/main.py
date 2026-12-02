@@ -35,6 +35,9 @@ from core.m8_delivery_tracking.trips import router as trips_router
 from core.m8_delivery_tracking.delivery_problems import router as delivery_problems_router
 from core.notifications.realtime_router import router as realtime_router
 from core.notifications.push_router import router as push_router
+from core.m10_beneficiary_distribution.routes import (
+    public_router as beneficiary_public_router, router as beneficiary_router,
+)
 
 from core.shared.config import settings
 from core.shared.client_ip import ClientIPMiddleware
@@ -151,6 +154,8 @@ app.include_router(contacts_router)
 app.include_router(account_router)
 app.include_router(realtime_router)      # GET /ws live updates (core/notifications/realtime.py)
 app.include_router(push_router)          # GET /push/topic, Android push (core/notifications/push.py)
+app.include_router(beneficiary_public_router)   # M10 landing page: register, look up
+app.include_router(beneficiary_router)          # M10 beneficiaries (rep / CSWS)
 
 # F-21: the real client address behind Render's proxy (core/shared/client_ip.py).
 # Added last, so it runs first.

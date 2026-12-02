@@ -1,0 +1,192 @@
+"""Module 10 endpoints, phase 1 (registration and verification).
+
+Public (landing page, no account)
+    POST /public/beneficiaries                 register a household
+    GET  /public/beneficiaries/reports         open reports of a barangay, for the form
+
+Staff
+    GET  /beneficiaries                        list (rep: own barangay), filters + paging
+    GET  /beneficiaries/counts                 registered / verified / affected_families
+    GET  /beneficiaries/{id}                   one household
+    GET  /beneficiaries/{id}/id-photo          the ID photo (private, no-store)
+    POST /beneficiaries/{id}/verify            rep
+    POST /beneficiaries/{id}/reject            rep, reason required
+    POST /beneficiaries/{id}/reopen            rep (Rejected -> Pending)
+    POST /beneficiaries/{id}/merge             rep: keep another, reject this one
+    POST /beneficiaries/{id}/not-duplicate     rep: clear the duplicate flag
+    POST /beneficiaries/reports/{rid}/close    CSWS Main Office
+    POST /beneficiaries/reports/{rid}/reopen   CSWS Main Office
+"""
+import secrets
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from sqlalchemy.orm import Session
+
+from core.m1_user_management.auth import require_role
+from core.m2_disaster_reporting.report_model import DisasterReport
+from core.m8_delivery_tracking.delivery_views import report_labels
+from core.m10_beneficiary_distribution import households as hh
+from core.m10_beneficiary_distribution import limits
+from core.m10_beneficiary_distribution.models import BeneficiaryHousehold, BeneficiaryReportClosure
+from core.m10_beneficiary_distribution.schemas import (
+    HouseholdStatus, MergeIn, ReasonIn, RegistrationIn,
+)
+from core.shared.database import get_db
+from core.shared.pagination import PageParams, paginate_query, set_total_header
+
+public_router = APIRouter(prefix="/public/beneficiaries", tags=["beneficiaries (public)"])
+router = APIRouter(prefix="/beneficiaries", tags=["beneficiaries"])
+
+READERS = ("barangay_receiving_rep", "csws_main_office", "admin")
+REP = ("barangay_receiving_rep",)
+CSWS = ("csws_main_office",)
+
+REGISTERED = ("Your family is registered. Your barangay will verify it before the "
+              "distribution. Keep your reference number.")
+LOOKUP_HINT = ("Check your relief status on the NexaAid home page with this reference "
+               "number and your phone number.")
+
+
+# ---------------------------------------------------------------------------
+# Public
+# ---------------------------------------------------------------------------
+@public_router.post("", status_code=201)
+def register_household(payload: RegistrationIn, request: Request, db: Session = Depends(get_db)):
+    """Landing page registration. Answers only with the new reference
+    number: never anything about another family (not even whether a
+    similar name was found)."""
+    ip = request.client.host if request.client else None
+    limits.check(ip)                                       # 429 per connection
+    if (payload.website or "").strip():                    # bot trap: answer as if saved
+        limits.record(ip)
+        year = datetime.now(timezone.utc).year
+        return {"reference_no": f"BEN-{year}-{secrets.randbelow(10**6):06d}",
+                "status": "Pending", "message": REGISTERED, "lookup_hint": LOOKUP_HINT}
+    hh.open_report(db, payload.report_id, payload.barangay_id)
+    hh.check_sitio(db, payload.barangay_id, payload.sitio_id)
+    photo = hh.claim_id_photo(db, payload.id_photo)
+    h = hh.create_household(db, payload, photo, phone=payload.phone)
+    limits.record(ip)
+    db.commit()
+    db.refresh(h)
+    return {"reference_no": h.reference_no, "status": h.status,
+            "message": REGISTERED, "lookup_hint": LOOKUP_HINT}
+
+
+@public_router.get("/reports")
+def open_reports(barangay_id: int, db: Session = Depends(get_db)):
+    """The reports a family of [barangay_id] can register under: validated,
+    not deleted, beneficiary list not closed. Newest first."""
+    closed = {rid for (rid,) in db.query(BeneficiaryReportClosure.report_id)
+              .filter(BeneficiaryReportClosure.closed_at.isnot(None))}
+    reports = (db.query(DisasterReport)
+               .filter(DisasterReport.barangay_id == barangay_id,
+                       DisasterReport.status == "Validated",
+                       DisasterReport.deleted_at.is_(None))
+               .order_by(DisasterReport.created_at.desc(), DisasterReport.report_id.desc()).all())
+    reports = [r for r in reports if r.report_id not in closed]
+    labels = report_labels(db, {r.report_id for r in reports})
+    return [{"report_id": r.report_id, "label": labels.get(r.report_id), "created_at": r.created_at}
+            for r in reports]
+
+
+# ---------------------------------------------------------------------------
+# Staff: fixed paths first, then /{household_id}
+# ---------------------------------------------------------------------------
+@router.get("")
+def list_households(
+    response: Response,
+    report_id: Optional[int] = None,
+    sitio_id: Optional[int] = None,
+    status: Optional[HouseholdStatus] = None,
+    flagged: Optional[bool] = None,
+    q: Optional[str] = Query(None, max_length=100),
+    page: PageParams = Depends(),
+    db: Session = Depends(get_db),
+    user=Depends(require_role(*READERS)),
+):
+    query = hh.list_query(db, user, report_id, sitio_id, status, flagged, q)
+    rows, total = paginate_query(query, page, BeneficiaryHousehold.created_at.desc(),
+                                 BeneficiaryHousehold.household_id.desc())
+    set_total_header(response, page, total)
+    return hh.views(db, rows)
+
+
+@router.get("/counts")
+def household_counts(report_id: Optional[int] = None, db: Session = Depends(get_db),
+                     user=Depends(require_role(*READERS))):
+    return hh.counts(db, user, report_id)
+
+
+@router.post("/reports/{report_id}/close")
+def close_list(report_id: int, db: Session = Depends(get_db), user=Depends(require_role(*CSWS))):
+    row = hh.close_list(db, user, report_id)
+    db.commit()
+    return {**hh.closure_view(row),
+            "message": "The beneficiary list is closed. ID photos will be deleted after the retention period."}
+
+
+@router.post("/reports/{report_id}/reopen")
+def reopen_list(report_id: int, db: Session = Depends(get_db), user=Depends(require_role(*CSWS))):
+    row, deleted = hh.reopen_list(db, user, report_id)
+    db.commit()
+    if deleted == 0:
+        note = "No ID photos were deleted."
+    elif deleted == 1:
+        note = "1 ID photo was already deleted and stays deleted."
+    else:
+        note = f"{deleted} ID photos were already deleted and stay deleted."
+    return {**hh.closure_view(row), "id_photos_deleted": deleted,
+            "message": f"Registrations are open again and the retention clock stopped. {note}"}
+
+
+@router.get("/{household_id}")
+def get_household(household_id: int, db: Session = Depends(get_db),
+                  user=Depends(require_role(*READERS))):
+    return hh.view(db, hh.scoped(db, user, household_id))
+
+
+@router.get("/{household_id}/id-photo")
+def household_id_photo(household_id: int, db: Session = Depends(get_db),
+                       user=Depends(require_role(*READERS))):
+    return hh.id_photo_response(db, hh.scoped(db, user, household_id))
+
+
+def _act(db, user, household_id, action, *args):
+    h = hh.scoped(db, user, household_id)
+    action(db, user, h, *args)
+    db.commit()
+    db.refresh(h)
+    return hh.view(db, h)
+
+
+@router.post("/{household_id}/verify")
+def verify_household(household_id: int, db: Session = Depends(get_db),
+                     user=Depends(require_role(*REP))):
+    return _act(db, user, household_id, hh.verify)
+
+
+@router.post("/{household_id}/reject")
+def reject_household(household_id: int, payload: ReasonIn, db: Session = Depends(get_db),
+                     user=Depends(require_role(*REP))):
+    return _act(db, user, household_id, hh.reject, payload.reason)
+
+
+@router.post("/{household_id}/reopen")
+def reopen_household(household_id: int, db: Session = Depends(get_db),
+                     user=Depends(require_role(*REP))):
+    return _act(db, user, household_id, hh.reopen)
+
+
+@router.post("/{household_id}/merge")
+def merge_household(household_id: int, payload: MergeIn, db: Session = Depends(get_db),
+                    user=Depends(require_role(*REP))):
+    return _act(db, user, household_id, hh.merge, payload.keep_household_id)
+
+
+@router.post("/{household_id}/not-duplicate")
+def not_duplicate(household_id: int, db: Session = Depends(get_db),
+                  user=Depends(require_role(*REP))):
+    return _act(db, user, household_id, hh.not_duplicate)
