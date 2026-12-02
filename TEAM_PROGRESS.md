@@ -456,3 +456,181 @@ this one step. Re-running `database/seeds/demo_seed.sql` is optional.
 
 Cross-module review: M3 `need_templates.py` (Castillo), M4 donate form and
 donor feed (Hoyohoy), M9 dashboard cards (Fernandez).
+
+---
+
+## Module 10 — Beneficiary Distribution (defense revision, Dec 2026), on `copy-develop`
+
+**Status:** Built and tested in 5 phases, each reviewed before the next. Needs `alembic upgrade head` on Neon (3 migrations) and cross-module review
+**Last updated:** Dec 3, 2026
+
+The panel's "defended with major revisions": the system stopped at the
+barangay. It now follows the goods down to the families who receive them.
+Families have **no account and no login role**: a reference number
+(`BEN-2026-000231`) plus their phone number, or a 6-digit PIN for a walk-in
+without a phone, identifies them (like guest donors).
+
+**1. Registration (landing page).** "Register your family" next to Donate
+as guest. One family per disaster report: names, barangay, sitio, an open
+validated report of that barangay, phone, household size, valid ID photo,
+optional other members who may claim, and the Data Privacy (RA 10173)
+consent. Same phone in the same report is refused; same head name +
+barangay + sitio is saved but flagged "possible duplicate". The answer
+never says anything about another family (the taken-phone message is the
+same whether that record is Pending, Verified or Rejected). At most
+`BENEFICIARY_MAX_PER_IP_HOUR` (20) public registrations per connection an
+hour; a hidden bot field. The rep(s) of that barangay get one grouped notice
+per report ("3 new families registered for ..."), no names.
+
+**2. Verification (Barangay Receiving Representative, own barangay only).**
+Beneficiaries list with filters (report, sitio, status, possible
+duplicates, search) and paging; Verify, Reject (reason), Reopen (duplicate
+checks run again), Merge duplicate, Not a duplicate, Add phone. CSWS Main
+Office, the Administrator and the CSWS Disaster Unit read only. ID photos:
+only the rep of that barangay and CSWS Main Office (not the Administrator,
+not the Disaster Unit). CSWS Main Office closes / reopens a report's
+beneficiary list (stops registrations; starts / stops the ID-photo clock).
+
+**3–4. Distribution and release.** One distribution per Confirmed delivery;
+stock = what the barangay counted on the receipt. The rep sets a family pack
+(with "enough for about N families"), then gives goods one family at a time:
+find (QR scan, BEN- number, or name) → checks (Pending can be verified on
+the spot; Rejected and possible duplicates are blocked) → receiver (head,
+allowed claimant, or another person + relationship) → items (never above
+what is left) → signature (+ optional photo) → `RL-2026-000512`. One release
+per family per delivery: a second one needs an override reason (a partial
+unique index backs this up). Walk-ins: same duplicate checks, verified at
+once, never rate-limited; no phone → a PIN shown once (only a keyed hash is
+stored). Void: same Philippine day, reason required, quantities come back,
+rows are never deleted.
+
+**HARD RULE (stock):** released per item never goes above received. Every
+release and void locks the distribution row first (as m5 F-06), then adds up;
+proven with two Postgres sessions racing for the last sacks.
+
+**5. Distribution report.** Worked out from the records: families served vs
+affected vs registered / verified, per item received / given / returned /
+left, walk-ins, proxies, overrides (with reasons), voids, verified families
+not served. The rep adds remarks, a proof photo and the leftover choice and
+submits; CSWS Main Office accepts or asks (Needs clarification needs a note;
+then only remarks, leftover and photo change). **Held for next round**:
+after Accepted the rep can Resume. **Return to CSWS**: a pending return
+("Return pending" everywhere) that CSWS Main Office confirms after accepting
+the report, with what it counted (reason if different); only then do the
+goods go back into that report's inventory (m5 `add_to_stock`), never twice.
+
+**6. Status and complaints (public).** "Check my relief status": reference +
+phone (or PIN) → status (rejection reason; a merged duplicate never shows
+the other record's reference), the family QR with "Save as image", every
+release (date, items, receiver, recorded by), and its complaints. "Report a
+problem" goes to CSWS Main Office only, never the barangay; at most
+`BENEFICIARY_MAX_OPEN_COMPLAINTS` (3) open per family. 5 wrong tries per
+reference in 15 minutes → 429 (shared by lookup and complaints).
+
+**7. Transparency figures (counts only, never names).** Families served =
+distinct households with a release that is not voided. Barangay dashboard,
+CSWS Main Office dashboard (per barangay and per disaster event, plus reports
+to review, returns pending, open complaints), CSWS Disaster Unit dashboard
+section (`GET /dashboard/beneficiaries`), public report and stats, and donor
+My giving: "A delivery carrying your donation reached N families in <barangay>."
+
+**8. Privacy.** ID photos are deleted `BENEFICIARY_ID_RETENTION_DAYS` (30)
+days after a list is closed: upload row, stored copy and file; releases and
+signatures stay. It runs without a scheduler on the existing clean-up paths
+(uploads made without logging in, the lazy donation expiry check that lists
+and dashboards run on load) and whenever `GET /beneficiaries` loads, so it
+never depends on public traffic. No names, phone numbers or PINs in log lines
+or audit rows (ids and statuses only).
+
+**Optional daily cron (recommended for the RA 10173 promise):** the same job
+as the donation expiry, which now also reports `purged_id_photos`:
+`POST /donations/expiry/run` with header `X-Cron-Token: <DONATION_CRON_TOKEN>`.
+
+**Endpoints (backend `core/m10_beneficiary_distribution/`):**
+- Public: `POST /public/beneficiaries`, `GET /public/beneficiaries/reports`,
+  `POST /public/beneficiaries/status`, `POST /public/beneficiaries/complaints`
+- Households: `GET /beneficiaries`, `/counts`, `/{id}`, `/{id}/id-photo`;
+  `POST /beneficiaries/{id}/verify|reject|reopen|merge|not-duplicate`;
+  `PATCH /beneficiaries/{id}/phone`; `POST /beneficiaries/reports/{rid}/close|reopen`
+- Distribution: `POST|GET /distributions`, `GET /distributions/{id}`,
+  `PUT /{id}/pack`, `GET /{id}/find`, `POST /{id}/walk-in`,
+  `POST|GET /{id}/releases`, `GET /{id}/report`, `POST /{id}/submit|review|resume`,
+  `GET /{id}/proof-photo`, `POST /releases/{id}/void`,
+  `GET /releases/{id}/signature|photo`
+- CSWS: `GET /distribution-returns`, `POST /distribution-returns/{id}/confirm`,
+  `GET /beneficiary-complaints`, `POST /beneficiary-complaints/{id}/resolve`
+- Dashboards: `beneficiaries` block in `/dashboard/barangay` and
+  `/dashboard/csws-main`; `GET /dashboard/beneficiaries`; `families_served`
+  in `/public/reports` and `/public/stats`; `families_reached` in `/donations/mine`
+
+**Schema (3 migrations, additive only, upgrade/downgrade tested on Postgres):**
+- `a1b3c5d7e9f2` beneficiary_households, beneficiary_claimants,
+  beneficiary_report_closures
+- `b2c4d6e8f0a3` distributions, distribution_pack_items, beneficiary_releases
+  (partial unique index `uq_beneficiary_releases_once`),
+  beneficiary_release_items
+- `c3d5e7f9a1b4` report columns on distributions, distribution_returns
+  (+items), beneficiary_complaints, households.registered_distribution_id
+- Upload purposes: `beneficiary_id` (public), `release_signature`,
+  `release_photo`, `distribution_proof` (reps); the last three are kept like
+  receipts. `.env` (optional): `BENEFICIARY_MAX_PER_IP_HOUR=20`,
+  `BENEFICIARY_MAX_OPEN_COMPLAINTS=3`, `BENEFICIARY_ID_RETENTION_DAYS=30`.
+
+**Mobile (`mobile/lib/core/m10_beneficiary_distribution/`):** landing entries
+and public screens; the rep's new **Families** tab (Beneficiaries /
+Distribute, release flow, walk-in, report); CSWS Main Office Families section
+on its dashboard (reviews, returns, complaints); Disaster Unit counts section;
+barangay dashboard figure; My giving line. Screenshots of every new screen:
+`docs/screenshots/m10/` (regenerate with
+`flutter test test/m10_beneficiary_distribution/screenshots_test.dart --dart-define=SCREENSHOTS=true`).
+
+**Who should check what:**
+- **Castillo (m5 inventory):** two changes in `core/m5_inventory/inventory.py`
+  `expected_stock()`, which `scripts/rebuild_inventory.py` uses:
+  (1) **fix, separate commit `b952167`**: items of **cancelled** deliveries are
+  no longer subtracted (cancelling already puts them back in stock, so a
+  rebuild used to lower those reports' stock); (2) confirmed leftover returns
+  from barangays are added, so a rebuild keeps them. Run
+  `test_inventory_paths.py`.
+- **Mariquit (m8 deliveries):** distributions read `receipt_items`
+  (received_quantity, the sent quantity for old receipts) and only start on
+  Confirmed deliveries. Nothing in m8 changed. `ScannerPage` takes an optional
+  title/prompt (defaults unchanged).
+- **Hoyohoy (m4 donations):** `/donations/mine` adds `families_reached`;
+  `donation_expiry.expire_overdue()` also runs registered retention jobs
+  (`purged_id_photos`). The QR pass (`qr_save.dart`) takes optional words;
+  the donation QR is unchanged.
+- **Fernandez (m9 / UI):** new blocks on the barangay and CSWS dashboards,
+  the Disaster Unit section, landing entries, `families_served` in the public
+  endpoints. Separate commit `8bc3783` fixes **only the test**
+  `test_csws_dashboard::test_overview_four_cards_inventory_and_activity`
+  (it failed after 23:00 Manila; dashboard code unchanged).
+- **Castillo (shared uploads):** `core/shared/uploads.py` gains the purposes
+  above, a retention-job hook (`register_retention_job`), and keeps claimed
+  `beneficiary_id` photos out of the unclaimed purge and the 200 MB cap.
+- **Mark (Neon):** `alembic upgrade head` from `backend/app` (3 migrations).
+  Optionally schedule the daily cron above.
+
+**Tests:** backend `pytest` 751 passed (Postgres tests included with
+`TEST_POSTGRES_URL`); new: `tests/m10_beneficiary_distribution/` (stock
+limit, once per delivery + override, barangay scoping on every endpoint, void
+restoring the balance, duplicate detection, public endpoints exposing no other
+family's data, retention, the two-session race). Flutter (3.47.6):
+`flutter analyze --no-fatal-infos` clean, `flutter test` 364 passed (24 new),
+`flutter build apk --debug` and `flutter build web` built. Note:
+`test_pickup_plan::test_not_home_moves_the_stop_and_tells_the_donor` failed
+earlier during this work and passed in the last run (it seems to depend on
+the time of day); left untouched.
+
+**Limitations:**
+- **No offline release recording yet.** The rep needs internet at the
+  distribution; the stock lock and once-per-delivery check run on the server.
+- **No SMS confirmation to families.** They check their status on the home
+  page (reference + phone or PIN). SMS is future work.
+- The family screens open from the landing page but have no web address of
+  their own yet (`/families/...`); a browser refresh returns to the home page.
+- The ID photo is kept until 30 days after CSWS closes the list; if a list
+  is never closed, the photos stay (close each list after the last round).
+- "Reached N families" counts the families of every delivery that carried
+  the donor's goods, not only the families who got that donor's own items
+  (deliveries pool goods), hence the wording "A delivery carrying your donation".
