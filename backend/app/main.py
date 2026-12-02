@@ -38,6 +38,9 @@ from core.notifications.push_router import router as push_router
 from core.m10_beneficiary_distribution.routes import (
     public_router as beneficiary_public_router, router as beneficiary_router,
 )
+from core.m10_beneficiary_distribution.distribution_routes import (
+    phone_router as beneficiary_phone_router, release_router, router as distribution_router,
+)
 
 from core.shared.config import settings
 from core.shared.client_ip import ClientIPMiddleware
@@ -156,6 +159,9 @@ app.include_router(realtime_router)      # GET /ws live updates (core/notificati
 app.include_router(push_router)          # GET /push/topic, Android push (core/notifications/push.py)
 app.include_router(beneficiary_public_router)   # M10 landing page: register, look up
 app.include_router(beneficiary_router)          # M10 beneficiaries (rep / CSWS)
+app.include_router(beneficiary_phone_router)    # M10 PATCH /beneficiaries/{id}/phone
+app.include_router(distribution_router)         # M10 distributions, releases
+app.include_router(release_router)              # M10 void, signature / photo
 
 # F-21: the real client address behind Render's proxy (core/shared/client_ip.py).
 # Added last, so it runs first.

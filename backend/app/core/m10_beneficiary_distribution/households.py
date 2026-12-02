@@ -20,6 +20,8 @@ same head name + barangay + sitio   saved, flagged "possible duplicate" with a
 Privacy: nothing here writes a name or phone number to a log line or to an
 audit row (log_privacy, RA 10173); audit rows carry ids and statuses only.
 """
+import hashlib
+import hmac
 import re
 import secrets
 from datetime import datetime, timezone
@@ -40,6 +42,7 @@ from core.m10_beneficiary_distribution.models import (
 from core.reference_data.barangay_model import Barangay
 from core.reference_data.sitio_model import Sitio
 from core.shared.audit import log_action
+from core.shared.config import settings
 from core.shared.upload_model import Upload
 from core.shared.uploads import EXTENSION, UNCLAIMED_TTL, hash_token, local_path
 
@@ -155,8 +158,10 @@ def name_match(db: Session, h: BeneficiaryHousehold) -> Optional[int]:
     return row[0] if row else None
 
 
-PHONE_TAKEN = ("This phone number is already registered for this disaster report. "
-               "Check your status with your reference number, or ask your barangay.")
+# One answer whether the record is Pending, Verified or Rejected, and with
+# no name or reference: it says nothing about the other registration.
+PHONE_TAKEN = ("This number is already registered for this disaster. "
+               "Check your relief status or contact your barangay.")
 
 
 def phone_taken(db: Session, report_id: int, phone: Optional[str]) -> bool:
@@ -165,6 +170,34 @@ def phone_taken(db: Session, report_id: int, phone: Optional[str]) -> bool:
     return db.query(BeneficiaryHousehold.household_id).filter(
         BeneficiaryHousehold.report_id == report_id,
         BeneficiaryHousehold.phone == phone).first() is not None
+
+
+# ---------------------------------------------------------------------------
+# Lookup PIN for walk-ins without a phone (same idea as m8's handover code)
+# ---------------------------------------------------------------------------
+def new_pin() -> str:
+    """A random 6-digit PIN, e.g. '048213' (leading zeros kept)."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def pin_hash(pin: str) -> str:
+    """'salt$hmac': HMAC-SHA256 keyed with SECRET_KEY (not in the database)
+    over a random salt and the PIN, so the 1,000,000 possible PINs cannot be
+    tried against a copy of the table. The PIN itself is never stored."""
+    salt = secrets.token_hex(8)
+    return f"{salt}${_pin_mac(salt, pin)}"
+
+
+def _pin_mac(salt: str, pin: str) -> str:
+    message = f"beneficiary-pin:{salt}:{pin}".encode()
+    return hmac.new(settings.SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
+
+
+def pin_matches(stored: Optional[str], pin: str) -> bool:
+    if not stored or "$" not in stored or not pin:
+        return False
+    salt, mac = stored.split("$", 1)
+    return hmac.compare_digest(mac, _pin_mac(salt, pin.strip()))
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +304,8 @@ def views(db: Session, rows: Iterable[BeneficiaryHousehold]) -> list:
             "registered_at_distribution": bool(h.registered_at_distribution),
             "has_id_photo": h.id_photo_file_id is not None,
             "id_photo_deleted": h.id_photo_deleted_at is not None,
-            "claimants": [{"full_name": c.full_name, "relationship": c.relationship_to_head}
+            "claimants": [{"claimant_id": c.claimant_id, "full_name": c.full_name,
+                           "relationship": c.relationship_to_head}
                           for c in h.claimants],
             "verified_at": h.verified_at,
             "created_at": h.created_at,
@@ -371,8 +405,32 @@ def verify(db: Session, user, h: BeneficiaryHousehold) -> None:
 
 
 def has_release(db: Session, h: BeneficiaryHousehold) -> bool:
-    """Phase 2 adds beneficiary_releases; until then no household has one."""
-    return False
+    """Has the household goods it has not given back (a non-voided release)?"""
+    from core.m10_beneficiary_distribution.models import BeneficiaryRelease
+    return db.query(BeneficiaryRelease.release_id).filter(
+        BeneficiaryRelease.household_id == h.household_id,
+        BeneficiaryRelease.voided_at.is_(None)).first() is not None
+
+
+def set_phone(db: Session, user, h: BeneficiaryHousehold, phone: str) -> None:
+    """The rep adds (or corrects) a family's phone, e.g. a walk-in who
+    registered without one. Same rule as registration: one number per
+    report. Audited without the number."""
+    if h.phone == phone:
+        return
+    taken = db.query(BeneficiaryHousehold.household_id).filter(
+        BeneficiaryHousehold.report_id == h.report_id, BeneficiaryHousehold.phone == phone,
+        BeneficiaryHousehold.household_id != h.household_id).first()
+    if taken is not None:
+        raise HTTPException(status_code=409, detail=PHONE_TAKEN)
+    had = h.phone is not None
+    h.phone = phone
+    try:
+        db.flush()
+    except IntegrityError:
+        raise HTTPException(status_code=409, detail=PHONE_TAKEN)
+    log_action(db, user, "ADD BENEFICIARY PHONE", ENTITY, h.household_id,
+               old={"had_phone": had}, new={"has_phone": True})
 
 
 def reject(db: Session, user, h: BeneficiaryHousehold, reason: str,

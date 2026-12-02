@@ -30,6 +30,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     func,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -206,3 +207,199 @@ class BeneficiaryReportClosure(Base):
                    name="fk_beneficiary_report_closures_reopened_by"),
         nullable=True,
     )
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 (migration b2c4d6e8f0a3): distributions and releases
+# ---------------------------------------------------------------------------
+DISTRIBUTION_STATUSES = ("Ongoing", "Submitted", "Accepted", "Needs clarification")
+
+
+class Distribution(Base):
+    """The barangay hands the goods of ONE Confirmed delivery to families.
+    Stock = what the barangay counted on the receipt (receipt_items.
+    received_quantity per item; the sent quantity for receipts saved before
+    counting started). Ongoing -> Submitted -> Accepted / Needs
+    clarification (-> Submitted again); the report fields come in phase 3."""
+    __tablename__ = "distributions"
+    __table_args__ = (
+        UniqueConstraint("delivery_id", name="uq_distributions_delivery_id"),
+        CheckConstraint(
+            "status IN ('Ongoing', 'Submitted', 'Accepted', 'Needs clarification')",
+            name="chk_distributions_status",
+        ),
+        Index("ix_distributions_report_id", "report_id"),
+        Index("ix_distributions_barangay_id", "barangay_id"),
+    )
+
+    distribution_id = Column(Integer, primary_key=True)
+    delivery_id = Column(
+        Integer,
+        ForeignKey("deliveries.delivery_id", ondelete="RESTRICT", name="fk_distributions_delivery_id"),
+        nullable=False,
+    )
+    report_id = Column(
+        Integer,
+        ForeignKey("disaster_reports.report_id", ondelete="RESTRICT", name="fk_distributions_report_id"),
+        nullable=False,
+    )
+    barangay_id = Column(
+        Integer,
+        ForeignKey("barangays.barangay_id", ondelete="RESTRICT", name="fk_distributions_barangay_id"),
+        nullable=False,
+    )
+    status = Column(String(30), nullable=False, server_default="Ongoing")
+    started_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_distributions_started_by"),
+        nullable=True,
+    )
+    started_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+
+    pack_items = relationship(
+        "DistributionPackItem", back_populates="distribution", cascade="all, delete-orphan",
+        order_by="DistributionPackItem.item_id",
+    )
+    delivery = relationship("Delivery")
+
+
+class DistributionPackItem(Base):
+    """The default family pack: what each family gets unless the rep edits
+    the release."""
+    __tablename__ = "distribution_pack_items"
+    __table_args__ = (
+        UniqueConstraint("distribution_id", "item_id", name="uq_distribution_pack_items_item"),
+        CheckConstraint("quantity > 0", name="chk_distribution_pack_items_quantity"),
+    )
+
+    pack_item_id = Column(Integer, primary_key=True)
+    distribution_id = Column(
+        Integer,
+        ForeignKey("distributions.distribution_id", ondelete="CASCADE",
+                   name="fk_distribution_pack_items_distribution_id"),
+        nullable=False,
+    )
+    item_id = Column(
+        Integer,
+        ForeignKey("items.item_id", ondelete="RESTRICT", name="fk_distribution_pack_items_item_id"),
+        nullable=False,
+    )
+    quantity = Column(Integer, nullable=False)
+
+    distribution = relationship("Distribution", back_populates="pack_items")
+
+
+class BeneficiaryRelease(Base):
+    """Goods handed to one household from one distribution.
+
+    Once per household per distribution: the partial unique index
+    uq_beneficiary_releases_once covers releases that are neither voided nor
+    overrides, so a second release needs the rep's override reason, and a
+    voided release frees the household again. Rows are never deleted; a
+    void keeps who, when and why. RL-2026-000512 is worked out from the id."""
+    __tablename__ = "beneficiary_releases"
+    __table_args__ = (
+        Index(
+            "uq_beneficiary_releases_once", "distribution_id", "household_id", unique=True,
+            postgresql_where=text("voided_at IS NULL AND is_override = false"),
+            sqlite_where=text("voided_at IS NULL AND is_override = 0"),
+        ),
+        Index("ix_beneficiary_releases_household_id", "household_id"),
+        CheckConstraint("receiver_type IN ('Head', 'Claimant', 'Other')",
+                        name="chk_beneficiary_releases_receiver_type"),
+        CheckConstraint("receiver_type <> 'Claimant' OR claimant_id IS NOT NULL",
+                        name="chk_beneficiary_releases_claimant"),
+        CheckConstraint("receiver_type <> 'Other' OR receiver_relationship IS NOT NULL",
+                        name="chk_beneficiary_releases_relationship"),
+        CheckConstraint("is_override = false OR override_reason IS NOT NULL",
+                        name="chk_beneficiary_releases_override_reason"),
+        CheckConstraint("voided_at IS NULL OR void_reason IS NOT NULL",
+                        name="chk_beneficiary_releases_void_reason"),
+    )
+
+    release_id = Column(Integer, primary_key=True)
+    distribution_id = Column(
+        Integer,
+        ForeignKey("distributions.distribution_id", ondelete="RESTRICT",
+                   name="fk_beneficiary_releases_distribution_id"),
+        nullable=False,
+    )
+    household_id = Column(
+        Integer,
+        ForeignKey("beneficiary_households.household_id", ondelete="RESTRICT",
+                   name="fk_beneficiary_releases_household_id"),
+        nullable=False,
+    )
+    receiver_type = Column(String(10), nullable=False)
+    claimant_id = Column(
+        Integer,
+        ForeignKey("beneficiary_claimants.claimant_id", ondelete="SET NULL",
+                   name="fk_beneficiary_releases_claimant_id"),
+        nullable=True,
+    )
+    # Copied at release time, so the record never changes later.
+    receiver_name = Column(String(100), nullable=False)
+    receiver_relationship = Column(String(50), nullable=True)
+    signature_file_id = Column(
+        String(36),
+        ForeignKey("uploads.file_id", ondelete="RESTRICT", name="fk_beneficiary_releases_signature"),
+        nullable=False,
+    )
+    photo_file_id = Column(
+        String(36),
+        ForeignKey("uploads.file_id", ondelete="RESTRICT", name="fk_beneficiary_releases_photo"),
+        nullable=True,
+    )
+    is_override = Column(Boolean, nullable=False, default=False, server_default=false())
+    override_reason = Column(Text, nullable=True)
+    released_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="RESTRICT", name="fk_beneficiary_releases_released_by"),
+        nullable=False,
+    )
+    released_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    voided_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    voided_by_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="SET NULL", name="fk_beneficiary_releases_voided_by"),
+        nullable=True,
+    )
+    void_reason = Column(Text, nullable=True)
+
+    items = relationship(
+        "BeneficiaryReleaseItem", back_populates="release", cascade="all, delete-orphan",
+        order_by="BeneficiaryReleaseItem.item_id",
+    )
+    household = relationship("BeneficiaryHousehold")
+    distribution = relationship("Distribution")
+
+    @property
+    def release_no(self):
+        """RL-2026-000512: year released, release_id as 6 digits."""
+        if self.release_id is None or self.released_at is None:
+            return None
+        return f"RL-{self.released_at.year}-{self.release_id:06d}"
+
+
+class BeneficiaryReleaseItem(Base):
+    __tablename__ = "beneficiary_release_items"
+    __table_args__ = (
+        UniqueConstraint("release_id", "item_id", name="uq_beneficiary_release_items_item"),
+        CheckConstraint("quantity > 0", name="chk_beneficiary_release_items_quantity"),
+    )
+
+    release_item_id = Column(Integer, primary_key=True)
+    release_id = Column(
+        Integer,
+        ForeignKey("beneficiary_releases.release_id", ondelete="CASCADE",
+                   name="fk_beneficiary_release_items_release_id"),
+        nullable=False,
+    )
+    item_id = Column(
+        Integer,
+        ForeignKey("items.item_id", ondelete="RESTRICT", name="fk_beneficiary_release_items_item_id"),
+        nullable=False,
+    )
+    quantity = Column(Integer, nullable=False)
+
+    release = relationship("BeneficiaryRelease", back_populates="items")

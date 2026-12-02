@@ -1,0 +1,180 @@
+"""Module 10 endpoints, phase 2 (distribution, release, void, walk-ins).
+
+    POST  /distributions                         rep: start on a Confirmed delivery
+    GET   /distributions                         list (rep: own barangay), filters + paging
+    GET   /distributions/{id}                    stock, pack, estimate, counts
+    PUT   /distributions/{id}/pack               rep: the default family pack
+    GET   /distributions/{id}/find               rep: by reference (QR) or name (+ sitio)
+    POST  /distributions/{id}/walk-in            rep: register a walk-in family
+    POST  /distributions/{id}/releases           rep: release goods to a family
+    GET   /distributions/{id}/releases           releases, voided too, newest first
+    POST  /releases/{id}/void                    rep: same day, reason required
+    GET   /releases/{id}/signature | /photo      rep of that barangay, CSWS Main Office, Administrator
+    PATCH /beneficiaries/{id}/phone              rep: add a phone later (audited)
+
+Readers: the rep (own barangay), CSWS Main Office, the Administrator.
+"""
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
+from core.m1_user_management.auth import require_role
+from core.m10_beneficiary_distribution import distributions as dist
+from core.m10_beneficiary_distribution import households as hh
+from core.m10_beneficiary_distribution.models import BeneficiaryRelease, Distribution
+from core.m10_beneficiary_distribution.schemas import (
+    PackIn, PhoneIn, ReasonIn, ReleaseIn, StartIn, WalkInIn,
+)
+from core.shared.database import get_db
+from core.shared.pagination import PageParams, paginate_query, set_total_header
+from core.shared.upload_model import Upload
+from core.shared.uploads import EXTENSION, local_path
+
+router = APIRouter(prefix="/distributions", tags=["distributions"])
+release_router = APIRouter(prefix="/releases", tags=["distributions"])
+phone_router = APIRouter(prefix="/beneficiaries", tags=["beneficiaries"])
+
+READERS = ("barangay_receiving_rep", "csws_main_office", "admin")
+REP = ("barangay_receiving_rep",)
+
+
+@router.post("", status_code=201)
+def start_distribution(payload: StartIn, db: Session = Depends(get_db),
+                       user=Depends(require_role(*REP))):
+    d = dist.start(db, user, payload.delivery_id)
+    db.commit()
+    return dist.view(db, d)
+
+
+@router.get("")
+def list_distributions(
+    response: Response,
+    delivery_id: Optional[int] = None,
+    report_id: Optional[int] = None,
+    status: Optional[str] = Query(None, max_length=30),
+    page: PageParams = Depends(),
+    db: Session = Depends(get_db),
+    user=Depends(require_role(*READERS)),
+):
+    from core.m1_user_management.auth import barangay_scope
+    q = db.query(Distribution)
+    own = barangay_scope(user)
+    if own is not None:
+        q = q.filter(Distribution.barangay_id == own)
+    if delivery_id is not None:
+        q = q.filter(Distribution.delivery_id == delivery_id)
+    if report_id is not None:
+        q = q.filter(Distribution.report_id == report_id)
+    if status:
+        q = q.filter(Distribution.status == status)
+    rows, total = paginate_query(q, page, Distribution.started_at.desc(), Distribution.distribution_id.desc())
+    set_total_header(response, page, total)
+    return [dist.view(db, d) for d in rows]
+
+
+@router.get("/{distribution_id}")
+def get_distribution(distribution_id: int, db: Session = Depends(get_db),
+                     user=Depends(require_role(*READERS))):
+    return dist.view(db, dist.scoped(db, user, distribution_id))
+
+
+@router.put("/{distribution_id}/pack")
+def set_pack(distribution_id: int, payload: PackIn, db: Session = Depends(get_db),
+             user=Depends(require_role(*REP))):
+    d = dist.scoped(db, user, distribution_id, lock=True)
+    dist.set_pack(db, user, d, payload.items)
+    db.commit()
+    db.refresh(d)
+    return dist.view(db, d)
+
+
+@router.get("/{distribution_id}/find")
+def find_household(distribution_id: int, ref: Optional[str] = Query(None, max_length=40),
+                   q: Optional[str] = Query(None, max_length=100), sitio_id: Optional[int] = None,
+                   db: Session = Depends(get_db), user=Depends(require_role(*REP))):
+    d = dist.scoped(db, user, distribution_id)
+    return dist.find(db, user, d, ref, q, sitio_id)
+
+
+@router.post("/{distribution_id}/walk-in", status_code=201)
+def walk_in(distribution_id: int, payload: WalkInIn, db: Session = Depends(get_db),
+            user=Depends(require_role(*REP))):
+    d = dist.scoped(db, user, distribution_id)
+    h, pin = dist.walk_in(db, user, d, payload)
+    db.commit()
+    db.refresh(h)
+    if h.flagged:
+        message = ("Saved, but this family may be a duplicate of an earlier registration. "
+                   "Merge it, or mark it Not a duplicate, before releasing goods.")
+    else:
+        message = "Registered and verified. You can release goods now."
+    if pin:
+        message += (" Give the family this 6-digit PIN: with their reference number it lets them "
+                    "check their relief status. It is shown only once.")
+    return {"household": hh.view(db, h), "lookup_pin": pin, "message": message}
+
+
+@router.post("/{distribution_id}/releases", status_code=201)
+def create_release(distribution_id: int, payload: ReleaseIn, db: Session = Depends(get_db),
+                   user=Depends(require_role(*REP))):
+    r = dist.record_release(db, user, distribution_id, payload)
+    db.commit()
+    db.refresh(r)
+    return dist.release_views(db, [r])[0]
+
+
+@router.get("/{distribution_id}/releases")
+def list_releases(distribution_id: int, response: Response, page: PageParams = Depends(),
+                  db: Session = Depends(get_db), user=Depends(require_role(*READERS))):
+    d = dist.scoped(db, user, distribution_id)
+    q = db.query(BeneficiaryRelease).filter(BeneficiaryRelease.distribution_id == d.distribution_id)
+    rows, total = paginate_query(q, page, BeneficiaryRelease.released_at.desc(),
+                                 BeneficiaryRelease.release_id.desc())
+    set_total_header(response, page, total)
+    return dist.release_views(db, rows)
+
+
+@release_router.post("/{release_id}/void")
+def void_release(release_id: int, payload: ReasonIn, db: Session = Depends(get_db),
+                 user=Depends(require_role(*REP))):
+    r = dist.void_release(db, user, release_id, payload.reason)
+    db.commit()
+    db.refresh(r)
+    return dist.release_views(db, [r])[0]
+
+
+def _serve(db: Session, file_id: Optional[str]) -> FileResponse:
+    up = db.query(Upload).filter(Upload.file_id == file_id).first() if file_id else None
+    path = local_path(db, up) if up is not None else None
+    if path is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    return FileResponse(path, media_type=up.content_type, headers={
+        "Content-Disposition": f'inline; filename="{up.file_id}.{EXTENSION[up.content_type]}"',
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cache-Control": "private, no-store",
+    })
+
+
+@release_router.get("/{release_id}/signature")
+def release_signature(release_id: int, db: Session = Depends(get_db),
+                      user=Depends(require_role(*READERS))):
+    return _serve(db, dist.release_scoped(db, user, release_id).signature_file_id)
+
+
+@release_router.get("/{release_id}/photo")
+def release_photo(release_id: int, db: Session = Depends(get_db),
+                  user=Depends(require_role(*READERS))):
+    return _serve(db, dist.release_scoped(db, user, release_id).photo_file_id)
+
+
+@phone_router.patch("/{household_id}/phone")
+def add_phone(household_id: int, payload: PhoneIn, db: Session = Depends(get_db),
+              user=Depends(require_role(*REP))):
+    h = hh.scoped(db, user, household_id)
+    hh.set_phone(db, user, h, payload.phone)
+    db.commit()
+    db.refresh(h)
+    return hh.view(db, h)

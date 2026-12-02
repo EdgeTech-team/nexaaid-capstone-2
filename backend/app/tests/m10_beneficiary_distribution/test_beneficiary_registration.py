@@ -304,3 +304,80 @@ def test_saved_id_photos_do_not_count_as_waiting_uploads(api):
         assert unclaimed_bytes(db) == size
     finally:
         db.close()
+
+
+def test_taken_phone_answer_reveals_nothing(api):
+    """Phase 1 review: the same 409 for a Pending, Verified or Rejected
+    record, with no status, name or reference number in the body."""
+    client, t = api
+    rid = make_report()
+    first = register(client, rid, phone="09170002222", first_name="Lorna", family_name="Tan")
+    hid = household_id(first["reference_no"])
+    bodies = []
+    for step in (None, "verify", "reject"):
+        if step == "verify":
+            ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"]))
+        if step == "reject":
+            ok(client.post(f"/beneficiaries/{hid}/reject", headers=t["brgy"],
+                           json={"reason": "Moved away"}))
+        r = client.post("/public/beneficiaries",
+                        json=registration(client, rid, phone="09170002222"))
+        assert r.status_code == 409
+        bodies.append(r.text)
+    assert len(set(bodies)) == 1
+    assert r.json() == {"detail": "This number is already registered for this disaster. "
+                                  "Check your relief status or contact your barangay."}
+    text = bodies[0].lower()
+    for word in ("pending", "verified", "rejected", "lorna", "tan", "ben-", first["reference_no"].lower()):
+        assert word not in text, word
+
+
+def test_rep_gets_one_grouped_notice_without_names(api):
+    """Phase 1 review: the rep(s) of that barangay get one notice per report,
+    updated while unread ("3 new families registered for ..."), linked to
+    the report; nobody else is told, and no names are in it."""
+    from core.notifications.notification_model import Notification
+    from core.m1_user_management.user_rbac_model import User
+    from tests.m5_inventory.test_pickup_days_and_runs import _activate_everyone
+    client, t = api
+    _activate_everyone()
+    add_sitios()
+    rid = make_report()
+    register(client, rid, first_name="Lorna", family_name="Tan")
+    register(client, rid, first_name="Mario", family_name="Go")
+    register(client, rid, first_name="Nena", family_name="Uy")
+    other = make_report(barangay_id=2)
+    register(client, other, barangay_id=2, sitio_id=3)
+
+    db = db_session()
+    try:
+        brgy = db.query(User).filter(User.email == "ana.test@example.com").one()
+        brgy2 = db.query(User).filter(User.email == "brgy2.test@example.com").one()
+        rows = db.query(Notification).filter(Notification.type == "beneficiaries_registered").all()
+        mine = [n for n in rows if n.user_id == brgy.user_id]
+        theirs = [n for n in rows if n.user_id == brgy2.user_id]
+        assert {n.user_id for n in rows} == {brgy.user_id, brgy2.user_id}
+    finally:
+        db.close()
+    assert len(mine) == 1
+    n = mine[0]
+    assert n.title.startswith("3 new families registered for #") and "Barangay Test" in n.title
+    assert (n.entity_type, n.entity_id) == ("beneficiary_report", rid)
+    for name in ("Lorna", "Tan", "Mario", "Nena", "0917"):
+        assert name not in n.title and name not in n.message
+    assert len(theirs) == 1 and theirs[0].title.startswith("1 new family registered for #")
+    # Once read, the next registration is a new notice.
+    db = db_session()
+    try:
+        db.query(Notification).filter(Notification.notification_id == n.notification_id) \
+            .update({Notification.is_read: True})
+        db.commit()
+    finally:
+        db.close()
+    register(client, rid, first_name="Olga", family_name="Sy")
+    db = db_session()
+    try:
+        assert db.query(Notification).filter(Notification.type == "beneficiaries_registered",
+                                             Notification.user_id == brgy.user_id).count() == 2
+    finally:
+        db.close()

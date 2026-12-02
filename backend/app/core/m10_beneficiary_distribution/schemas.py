@@ -84,3 +84,111 @@ class ReasonIn(BaseModel):
 
 class MergeIn(BaseModel):
     keep_household_id: int
+
+
+# ---------------------------------------------------------------- phase 2
+class WalkInIn(BaseModel):
+    """POST /distributions/{id}/walk-in: a family not registered yet, entered
+    by the rep at the distribution. The report and barangay come from the
+    distribution. Phone optional (a lookup PIN is made without one)."""
+    first_name: str
+    family_name: str
+    sitio_id: Optional[int] = None
+    phone: Optional[str] = None
+    member_count: int = Field(ge=1, le=50)
+    id_photo: Optional[UploadRefIn] = None
+    claimants: List[ClaimantIn] = Field(default_factory=list, max_length=MAX_CLAIMANTS)
+    consent: bool
+
+    @field_validator("first_name")
+    @classmethod
+    def _first(cls, v):
+        return clean_person_name(v, "First name")
+
+    @field_validator("family_name")
+    @classmethod
+    def _family(cls, v):
+        return clean_person_name(v, "Family name")
+
+    @field_validator("consent")
+    @classmethod
+    def _consent(cls, v):
+        if v is not True:
+            raise ValueError("The family must agree to the Data Privacy notice to be registered.")
+        return v
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v):
+        if v is None or not v.strip():
+            return None
+        return normalize_ph_mobile(v)
+
+
+class PhoneIn(BaseModel):
+    phone: str
+
+    @field_validator("phone")
+    @classmethod
+    def _phone(cls, v):
+        return normalize_ph_mobile(v)
+
+
+class StartIn(BaseModel):
+    delivery_id: int
+
+
+class ItemQty(BaseModel):
+    item_id: int
+    quantity: int = Field(ge=1)
+
+
+def _unique_items(items):
+    if items is not None and len({i.item_id for i in items}) != len(items):
+        raise ValueError("List each item once.")
+    return items
+
+
+class PackIn(BaseModel):
+    items: List[ItemQty] = Field(min_length=1, max_length=50)
+
+    @field_validator("items")
+    @classmethod
+    def _unique(cls, v):
+        return _unique_items(v)
+
+
+class ReleaseIn(BaseModel):
+    """POST /distributions/{id}/releases. items: the family pack when left out."""
+    household_id: int
+    receiver_type: Literal["Head", "Claimant", "Other"] = "Head"
+    claimant_id: Optional[int] = None
+    receiver_name: Optional[str] = None
+    receiver_relationship: Optional[str] = None
+    items: Optional[List[ItemQty]] = Field(default=None, max_length=50)
+    signature_file_id: str = Field(min_length=1, max_length=36)
+    photo_file_id: Optional[str] = Field(default=None, max_length=36)
+    override_reason: Optional[str] = None
+    verify_now: bool = False
+
+    @field_validator("items")
+    @classmethod
+    def _items(cls, v):
+        if v is not None and not v:
+            raise ValueError("Release at least one item.")
+        return _unique_items(v)
+
+    @field_validator("receiver_name")
+    @classmethod
+    def _receiver(cls, v):
+        return None if v is None or not v.strip() else clean_person_name(v, "Receiver name", 2, 100)
+
+    @field_validator("receiver_relationship")
+    @classmethod
+    def _relationship(cls, v):
+        return None if v is None or not v.strip() else clean_text(v, "Relationship", 2, 50)
+
+    @field_validator("override_reason")
+    @classmethod
+    def _override(cls, v):
+        return None if v is None else clean_text(v, "Override reason", 3, 300)

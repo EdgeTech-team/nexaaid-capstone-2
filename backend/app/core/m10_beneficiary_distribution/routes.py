@@ -28,7 +28,7 @@ from core.m1_user_management.auth import require_role
 from core.m2_disaster_reporting.report_model import DisasterReport
 from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import households as hh
-from core.m10_beneficiary_distribution import limits
+from core.m10_beneficiary_distribution import limits, notices
 from core.m10_beneficiary_distribution.models import BeneficiaryHousehold, BeneficiaryReportClosure
 from core.m10_beneficiary_distribution.schemas import (
     HouseholdStatus, MergeIn, ReasonIn, RegistrationIn,
@@ -39,7 +39,12 @@ from core.shared.pagination import PageParams, paginate_query, set_total_header
 public_router = APIRouter(prefix="/public/beneficiaries", tags=["beneficiaries (public)"])
 router = APIRouter(prefix="/beneficiaries", tags=["beneficiaries"])
 
-READERS = ("barangay_receiving_rep", "csws_main_office", "admin")
+# Lists and counts: the rep (own barangay), CSWS Main Office and the
+# Administrator, and the CSWS Disaster Unit for monitoring (manuscript 4.1
+# "affectee-related summaries", 4.2). Nobody but the rep acts on them.
+READERS = ("barangay_receiving_rep", "csws_main_office", "csws_disaster_unit", "admin")
+# ID photos: only the rep of that barangay and CSWS Main Office.
+PHOTO_READERS = ("barangay_receiving_rep", "csws_main_office")
 REP = ("barangay_receiving_rep",)
 CSWS = ("csws_main_office",)
 
@@ -68,6 +73,7 @@ def register_household(payload: RegistrationIn, request: Request, db: Session = 
     hh.check_sitio(db, payload.barangay_id, payload.sitio_id)
     photo = hh.claim_id_photo(db, payload.id_photo)
     h = hh.create_household(db, payload, photo, phone=payload.phone)
+    notices.families_registered(db, h.report_id, h.barangay_id)
     limits.record(ip)
     db.commit()
     db.refresh(h)
@@ -150,7 +156,7 @@ def get_household(household_id: int, db: Session = Depends(get_db),
 
 @router.get("/{household_id}/id-photo")
 def household_id_photo(household_id: int, db: Session = Depends(get_db),
-                       user=Depends(require_role(*READERS))):
+                       user=Depends(require_role(*PHOTO_READERS))):
     return hh.id_photo_response(db, hh.scoped(db, user, household_id))
 
 

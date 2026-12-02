@@ -81,7 +81,7 @@ def test_csws_sees_all_admin_reads_only_others_get_nothing(api):
     assert {r["household_id"] for r in ok(client.get("/beneficiaries", headers=t["csws"]))} == {a, b}
     assert {r["household_id"] for r in ok(client.get("/beneficiaries", headers=t["admin"]))} == {a, b}
     assert client.post(f"/beneficiaries/{a}/verify", headers=t["admin"]).status_code == 403
-    for who in ("donor", "cmo", "drrmo", "unit"):
+    for who in ("donor", "cmo", "drrmo"):
         assert client.get("/beneficiaries", headers=t[who]).status_code == 403
     assert client.get("/beneficiaries").status_code == 401
 
@@ -130,7 +130,9 @@ def test_list_row_shape(api):
     assert row["possible_duplicate_of"]["reference_no"].endswith(f"{first:06d}")
     assert row["has_id_photo"] is True and row["sitio_name"] == "Sitio Test"
     assert row["barangay_name"] == "Barangay Test" and row["report_label"]
-    assert _get(client, t, first)["claimants"] == [{"full_name": "Lito Cruz", "relationship": "Son"}]
+    claimants = _get(client, t, first)["claimants"]
+    assert [(c["full_name"], c["relationship"]) for c in claimants] == [("Lito Cruz", "Son")]
+    assert isinstance(claimants[0]["claimant_id"], int)
 
 
 # ----------------------------------------------------------- actions
@@ -252,11 +254,38 @@ def test_counts(api):
 def test_id_photo_for_staff_of_that_barangay(api):
     client, t = api
     hid = _hid(client, make_report())
-    for who in ("brgy", "csws", "admin"):
+    for who in ("brgy", "csws"):
         r = client.get(f"/beneficiaries/{hid}/id-photo", headers=t[who])
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         assert r.headers["Cache-Control"] == "private, no-store"
-    assert client.get(f"/beneficiaries/{hid}/id-photo", headers=t["donor"]).status_code == 403
+    # Phase 1 review: ID photos only for the rep of that barangay and CSWS
+    # Main Office; not the Disaster Unit, not the Administrator.
+    for who in ("unit", "admin", "donor"):
+        assert client.get(f"/beneficiaries/{hid}/id-photo", headers=t[who]).status_code == 403
+
+
+def test_disaster_unit_reads_lists_but_cannot_act(api):
+    """Phase 1 review (manuscript 4.1-4.2): the CSWS Disaster Unit monitors
+    (lists, counts, one household) and does nothing else."""
+    client, t = api
+    add_sitios()
+    rid = make_report()
+    a = _hid(client, rid)
+    b = _hid(client, make_report(barangay_id=2), barangay_id=2, sitio_id=3)
+    rows = ok(client.get("/beneficiaries", headers=t["unit"]))
+    assert {r["household_id"] for r in rows} == {a, b}
+    assert ok(client.get("/beneficiaries/counts", headers=t["unit"],
+                         params={"report_id": rid}))["registered"] == 1
+    assert _get(client, t, a, "unit")["household_id"] == a
+    for path, body in ((f"/beneficiaries/{a}/verify", None),
+                       (f"/beneficiaries/{a}/reject", {"reason": "Not a resident"}),
+                       (f"/beneficiaries/{a}/reopen", None),
+                       (f"/beneficiaries/{a}/merge", {"keep_household_id": b}),
+                       (f"/beneficiaries/{a}/not-duplicate", None),
+                       (f"/beneficiaries/reports/{rid}/close", None)):
+        r = client.post(path, headers=t["unit"], **({"json": body} if body else {}))
+        assert r.status_code == 403, path
+    assert client.get(f"/beneficiaries/{a}/id-photo", headers=t["unit"]).status_code == 403
 
 
 # ------------------------------------------------- close / reopen the list

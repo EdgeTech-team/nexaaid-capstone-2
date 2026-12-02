@@ -92,3 +92,91 @@ def register(client, report_id, expect=201, **overrides) -> dict:
 
 def household_id(reference_no: str) -> int:
     return int(reference_no.rsplit("-", 1)[1])
+
+
+# ---------------------------------------------------------------- phase 2
+from core.m8_delivery_tracking.delivery_model import (  # noqa: E402
+    Delivery, DeliveryItem, Receipt, ReceiptItem,
+)
+from core.reference_data.item_model import Item  # noqa: E402
+from tests.receipt_helpers import image_bytes, upload as _upload  # noqa: E402
+
+CSWS_EMAIL = "csws.test@example.com"
+REP_EMAIL = "ana.test@example.com"
+
+
+def add_items():
+    """Canned Goods (2, cans) and Blanket (3, pcs) next to Rice (1, kg)."""
+    db = db_session()
+    try:
+        db.add_all([Item(item_id=2, item_name="Canned Goods", category="Food", unit_of_measure="cans"),
+                    Item(item_id=3, item_name="Blanket", category="Shelter", unit_of_measure="pcs")])
+        db.commit()
+    finally:
+        db.close()
+
+
+def make_delivery(report_id, barangay_id=1, lines=((1, 30, 30),), status="Confirmed",
+                  counted=True, hidden=False) -> int:
+    """A delivery written straight to the database. lines: (item_id, sent,
+    received). Confirmed deliveries get a receipt; counted=False makes an
+    old receipt without per-item counts."""
+    db = db_session()
+    try:
+        csws = db.query(User).filter(User.email == CSWS_EMAIL).one()
+        rep = db.query(User).filter(User.email == REP_EMAIL).one()
+        now = datetime.now(timezone.utc)
+        d = Delivery(report_id=report_id, destination_barangay_id=barangay_id,
+                     handled_by_user_id=csws.user_id, status=status, delivery_date=now,
+                     deleted_at=now if hidden else None)
+        d.items = [DeliveryItem(item_id=i, quantity=sent) for i, sent, _ in lines]
+        db.add(d)
+        db.flush()
+        if status == "Confirmed":
+            r = Receipt(delivery_id=d.delivery_id, received_by_user_id=rep.user_id)
+            db.add(r)
+            db.flush()
+            if counted:
+                for line, (_, sent, got) in zip(d.items, lines):
+                    reason = None if got == sent else ("Over" if got > sent else "Short")
+                    db.add(ReceiptItem(receipt_id=r.receipt_id, delivery_item_id=line.delivery_item_id,
+                                       expected_quantity=sent, received_quantity=got,
+                                       discrepancy_reason=reason))
+        db.commit()
+        return d.delivery_id
+    finally:
+        db.close()
+
+
+def verified(client, t, report_id, who="brgy", **kw) -> int:
+    """A registered household, verified by the rep; returns its id."""
+    hid = household_id(register(client, report_id, **kw)["reference_no"])
+    r = client.post(f"/beneficiaries/{hid}/verify", headers=t[who])
+    assert r.status_code == 200, r.text
+    return hid
+
+
+def start(client, t, delivery_id, who="brgy", expect=201) -> dict:
+    r = client.post("/distributions", headers=t[who], json={"delivery_id": delivery_id})
+    assert r.status_code == expect, r.text
+    return r.json()
+
+
+def signature(client, headers, purpose="release_signature") -> str:
+    r = _upload(client, headers, purpose, image_bytes("PNG"), "signature.png")
+    assert r.status_code == 201, r.text
+    return r.json()["file_id"]
+
+
+def release(client, t, dist_id, hid, items=None, who="brgy", **kw):
+    body = {"household_id": hid, "receiver_type": "Head",
+            "signature_file_id": signature(client, t[who]), **kw}
+    if items is not None:
+        body["items"] = [{"item_id": i, "quantity": q} for i, q in items]
+    return client.post(f"/distributions/{dist_id}/releases", headers=t[who], json=body)
+
+
+def balances(client, t, dist_id, who="brgy") -> dict:
+    r = client.get(f"/distributions/{dist_id}", headers=t[who])
+    assert r.status_code == 200, r.text
+    return {s["item_id"]: s["balance"] for s in r.json()["stock"]}

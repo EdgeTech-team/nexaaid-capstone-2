@@ -91,6 +91,14 @@ PURPOSES = {
     # account) or from the rep entering a walk-in. Served only through
     # GET /beneficiaries/{id}/id-photo; deleted by the retention clean-up.
     "beneficiary_id": Purpose("private", IMAGES, None, max_bytes=3 * 1024 * 1024),
+    # Module 10: the receiver's e-signature when a family gets its goods
+    # (signature pad, small PNG), and an optional photo of the handover.
+    "release_signature": Purpose(
+        "private", frozenset({PNG}), ("Barangay Receiving Representative",), max_bytes=300 * 1024,
+    ),
+    "release_photo": Purpose(
+        "private", IMAGES, ("Barangay Receiving Representative",), max_bytes=1024 * 1024,
+    ),
 }
 
 # Module 10: once a household uses it, a beneficiary ID photo is marked
@@ -100,7 +108,9 @@ KEPT_WHEN_CLAIMED = ("beneficiary_id",)
 
 # J2 / NF-015: files that are part of an official record (an Acknowledgment
 # Receipt). Never removed by a clean-up, even if they lost their owner.
-RECORD_PURPOSES = ("receipt_signature", "receipt_slip_photo")
+RECORD_PURPOSES = ("receipt_signature", "receipt_slip_photo",
+                   # Module 10: part of a family's release record, kept like a receipt.
+                   "release_signature", "release_photo")
 
 
 def size_label(n: int) -> str:
