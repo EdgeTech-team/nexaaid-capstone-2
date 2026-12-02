@@ -16,6 +16,7 @@ import core.shared.database as database
 import core.m5_inventory.receiving_routes as receiving_routes
 from core.m8_delivery_tracking.delivery_model import Delivery, DeliveryItem
 from core.m5_inventory.inventory_model import Inventory
+from core.m1_user_management.user_rbac_model import User
 from core.reference_data.item_model import Item
 from core.m4_donation_management.physical_donation_model import PhysicalDonation
 from core.m5_inventory.received_goods_model import ReceivedGoods
@@ -266,3 +267,53 @@ def test_rebuild_ignores_items_of_cancelled_deliveries(api):
     finally:
         db.close()
     assert _stock(1, rid) == 70
+
+
+# ------------------------- Module 10: returned leftovers survive a rebuild
+def test_rebuild_keeps_leftovers_returned_by_a_barangay(api):
+    """A barangay returns leftover (Module 10, "Return to CSWS") and CSWS Main
+    Office confirms 18 of the 20 kg; the inventory goes up by 18. The rebuild
+    formula counts confirmed returns, so a rebuild changes nothing."""
+    from core.m8_delivery_tracking.delivery_model import Receipt, ReceiptItem
+    from tests.beneficiary_helpers import start
+
+    client, t = api
+    rid = _report(client, t)
+    _receive(client, t, _donate(client, t, rid, qty=100), 100)
+    did = ok(client.post("/deliveries/", headers=t["csws"], json={
+        "report_id": rid, "destination_barangay_id": 1, "delivery_date": "2026-10-06T08:00:00",
+        "items": [{"item_id": 1, "quantity": 20}]}), 201)["delivery_id"]
+    assert _stock(1, rid) == 80
+    # The barangay confirmed receiving all 20 kg (the m8 handover steps are
+    # tested in m8; here only the receipt matters).
+    db = database.SessionLocal()
+    try:
+        d = db.get(Delivery, did)
+        d.status = "Confirmed"
+        rep = db.query(User).filter(User.email == "ana.test@example.com").one()
+        receipt = Receipt(delivery_id=did, received_by_user_id=rep.user_id)
+        db.add(receipt)
+        db.flush()
+        db.add(ReceiptItem(receipt_id=receipt.receipt_id, delivery_item_id=d.items[0].delivery_item_id,
+                           expected_quantity=20, received_quantity=20))
+        db.commit()
+    finally:
+        db.close()
+
+    dist = start(client, t, did)["distribution_id"]
+    ret = ok(client.post(f"/distributions/{dist}/submit", headers=t["brgy"],
+                         json={"leftover_action": "Return to CSWS"}))["return"]
+    ok(client.post(f"/distributions/{dist}/review", headers=t["csws"], json={"decision": "Accepted"}))
+    ok(client.post(f"/distribution-returns/{ret['return_id']}/confirm", headers=t["csws"], json={
+        "items": [{"item_id": 1, "counted_quantity": 18, "reason": "2 kg wet, thrown away"}]}))
+    assert _stock(1, rid) == 98
+
+    db = database.SessionLocal()
+    try:
+        assert expected_stock(db)[(1, rid)] == 98
+        assert stock_differences(db) == []
+        assert rebuild_inventory.run(db, apply=False, out=lambda *_: None) == 0
+        db.rollback()
+    finally:
+        db.close()
+    assert _stock(1, rid) == 98

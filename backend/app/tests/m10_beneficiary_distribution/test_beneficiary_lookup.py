@@ -190,7 +190,20 @@ def test_complaint_rules(api):
     r = client.post("/public/beneficiaries/complaints",
                     json={"reference_no": ref, "phone": "09171230040", "complaint_type": "Not received"})
     assert r.status_code == 429                                     # 3 open already
+    assert r.json()["detail"] == (
+        "You already have 3 open complaints. CSWS Main Office is reviewing them; you'll see "
+        "the answer here. For urgent concerns, contact the CSWS office.")
     _complain(client, ref, phone="09170000000", expect=404)
+
+
+def test_complaint_limit_is_configurable(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setenv("BENEFICIARY_MAX_OPEN_COMPLAINTS", "1")
+    ref = register(client, make_report(), phone="09171230041")["reference_no"]
+    _complain(client, ref, phone="09171230041")
+    r = client.post("/public/beneficiaries/complaints",
+                    json={"reference_no": ref, "phone": "09171230041", "complaint_type": "Not received"})
+    assert r.status_code == 429 and r.json()["detail"].startswith("You already have 1 open complaint.")
 
 
 def test_csws_lists_and_resolves(api):

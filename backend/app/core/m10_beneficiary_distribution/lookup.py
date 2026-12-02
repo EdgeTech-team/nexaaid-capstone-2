@@ -29,7 +29,16 @@ from core.reference_data.barangay_model import Barangay
 FAILED = "We could not find a registration with that reference number and phone number or PIN."
 DUPLICATE_REASON = ("This registration was a duplicate of another registration of your household, "
                     "which is the one kept. Contact your barangay if this is wrong.")
-MAX_OPEN_COMPLAINTS = 3
+
+
+def max_open_complaints() -> int:
+    """BENEFICIARY_MAX_OPEN_COMPLAINTS (default 3) open complaints per household."""
+    import os
+    try:
+        value = int(os.getenv("BENEFICIARY_MAX_OPEN_COMPLAINTS", 3))
+    except ValueError:
+        return 3
+    return value if value > 0 else 3
 
 
 def _key(reference: str) -> str:
@@ -96,11 +105,13 @@ def complain(db: Session, h: BeneficiaryHousehold, p) -> BeneficiaryComplaint:
     open_count = db.query(BeneficiaryComplaint).filter(
         BeneficiaryComplaint.household_id == h.household_id,
         BeneficiaryComplaint.status == "Open").count()
-    if open_count >= MAX_OPEN_COMPLAINTS:
+    cap = max_open_complaints()
+    if open_count >= cap:
         raise HTTPException(
             status_code=429,
-            detail=(f"You already have {MAX_OPEN_COMPLAINTS} open reports. CSWS will contact you; "
-                    "please wait for them to be resolved."),
+            detail=(f"You already have {cap} open complaint{'s' if cap != 1 else ''}. "
+                    "CSWS Main Office is reviewing them; you'll see the answer here. "
+                    "For urgent concerns, contact the CSWS office."),
         )
     c = BeneficiaryComplaint(household_id=h.household_id, complaint_type=p.complaint_type,
                              note=p.note, status="Open")
