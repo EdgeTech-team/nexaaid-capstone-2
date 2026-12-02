@@ -79,6 +79,18 @@ def by_reference(db: Session, text: str) -> Optional[BeneficiaryHousehold]:
     return h
 
 
+def qr_b64(reference_no: str) -> str:
+    """The family's QR code (PNG, base64) holding only its reference number,
+    like the donation QR (m4). The rep scans it at the distribution."""
+    import base64
+    import io
+
+    import qrcode
+    buffer = io.BytesIO()
+    qrcode.make(reference_no).save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
 def is_closed(db: Session, report_id: int) -> bool:
     row = db.get(BeneficiaryReportClosure, report_id)
     return row is not None and row.closed_at is not None

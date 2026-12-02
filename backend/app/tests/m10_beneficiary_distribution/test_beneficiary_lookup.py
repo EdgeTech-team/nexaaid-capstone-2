@@ -150,8 +150,8 @@ def test_status_says_nothing_about_other_families(api):
     text = str(s)
     assert "Theirs" not in text and "Secret" not in text and "09171230021" not in text
     assert s["releases"] == [] and s["complaints"] == []
-    assert set(s) == {"reference_no", "status", "rejection_reason", "registered_at", "report_label",
-                      "barangay_name", "releases", "complaints"}
+    assert set(s) == {"reference_no", "qr_image_base64", "status", "rejection_reason", "registered_at",
+                      "report_label", "barangay_name", "releases", "complaints"}
 
 
 # ------------------------------------------------------------- complaints

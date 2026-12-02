@@ -48,7 +48,10 @@ def test_registration_is_pending_with_a_reference_number(api):
 
     assert out["status"] == "Pending"
     assert out["reference_no"].startswith("BEN-20") and out["reference_no"].endswith("-000001")
-    assert set(out) == {"reference_no", "status", "message", "lookup_hint"}
+    assert set(out) == {"reference_no", "status", "message", "lookup_hint", "qr_image_base64"}
+    # The QR holds the reference number only (decoded by its PNG header here).
+    import base64
+    assert base64.b64decode(out["qr_image_base64"]).startswith(b"\x89PNG")
 
     h = _household(household_id(out["reference_no"]))
     assert (h.first_name, h.family_name) == ("Maria Clara", "DE LA Cruz")

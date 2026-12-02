@@ -82,6 +82,8 @@ def status(db: Session, h: BeneficiaryHousehold) -> dict:
     b = db.get(Barangay, h.barangay_id)
     return {
         "reference_no": h.reference_no,
+        # The family's QR (its reference only), to save as an image.
+        "qr_image_base64": hh.qr_b64(h.reference_no),
         "status": h.status,
         "rejection_reason": reason,
         "registered_at": h.created_at,

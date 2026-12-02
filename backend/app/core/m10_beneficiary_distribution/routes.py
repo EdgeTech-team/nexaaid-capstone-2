@@ -68,8 +68,9 @@ def register_household(payload: RegistrationIn, request: Request, db: Session = 
     if (payload.website or "").strip():                    # bot trap: answer as if saved
         limits.record(ip)
         year = datetime.now(timezone.utc).year
-        return {"reference_no": f"BEN-{year}-{secrets.randbelow(10**6):06d}",
-                "status": "Pending", "message": REGISTERED, "lookup_hint": LOOKUP_HINT}
+        fake = f"BEN-{year}-{secrets.randbelow(10**6):06d}"
+        return {"reference_no": fake, "status": "Pending", "message": REGISTERED,
+                "lookup_hint": LOOKUP_HINT, "qr_image_base64": hh.qr_b64(fake)}
     hh.open_report(db, payload.report_id, payload.barangay_id)
     hh.check_sitio(db, payload.barangay_id, payload.sitio_id)
     photo = hh.claim_id_photo(db, payload.id_photo)
@@ -79,7 +80,8 @@ def register_household(payload: RegistrationIn, request: Request, db: Session = 
     db.commit()
     db.refresh(h)
     return {"reference_no": h.reference_no, "status": h.status,
-            "message": REGISTERED, "lookup_hint": LOOKUP_HINT}
+            "message": REGISTERED, "lookup_hint": LOOKUP_HINT,
+            "qr_image_base64": hh.qr_b64(h.reference_no)}
 
 
 @public_router.get("/reports")
