@@ -131,6 +131,11 @@ def list_households(
     db: Session = Depends(get_db),
     user=Depends(require_role(*READERS)),
 ):
+    # RA 10173 promise on the form: ID photos past their retention period go
+    # whenever staff open this list too, not only on public uploads or the
+    # donation expiry job (so it never depends on public traffic).
+    if retention.purge_id_photos(db):
+        db.commit()
     query = hh.list_query(db, user, report_id, sitio_id, status, flagged, q)
     rows, total = paginate_query(query, page, BeneficiaryHousehold.created_at.desc(),
                                  BeneficiaryHousehold.household_id.desc())

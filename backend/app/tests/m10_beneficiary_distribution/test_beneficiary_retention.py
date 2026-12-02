@@ -135,3 +135,31 @@ def test_runs_with_the_existing_upload_clean_up(api, monkeypatch):
     _closed_days_ago(client, t, rid2, 31)
     id_upload(client)
     assert _photo(c)[0] is None
+
+
+def test_opening_the_beneficiaries_list_runs_it(api):
+    """Phase 4 review: no public traffic needed. A list closed 31 days ago,
+    no upload since; the rep opens the Beneficiaries list -> the ID photo is
+    gone, the release signature stays."""
+    client, t = api
+    rid = make_report()
+    dist = start(client, t, make_delivery(rid))["distribution_id"]
+    hid = verified(client, t, rid)
+    rel = ok(release(client, t, dist, hid, items=[(1, 1)]), 201)
+    _closed_days_ago(client, t, rid, 31)
+    assert _photo(hid)[0] is not None
+    rows = ok(client.get("/beneficiaries", headers=t["brgy"]))
+    assert _photo(hid)[0] is None
+    assert [r["id_photo_deleted"] for r in rows] == [True]
+    assert client.get(f"/releases/{rel['release_id']}/signature", headers=t["brgy"]).status_code == 200
+
+
+def test_the_lazy_expiry_path_runs_it(api):
+    """Lists and dashboards that run the donation expiry check on load
+    (TEAM_PROGRESS, Oct 9) purge too, e.g. the donor's My giving."""
+    client, t = api
+    rid = make_report()
+    hid = household_id(register(client, rid)["reference_no"])
+    _closed_days_ago(client, t, rid, 31)
+    ok(client.get("/donations/mine", headers=t["donor"]))
+    assert _photo(hid)[0] is None
