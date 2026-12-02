@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../shared/app_routes.dart';
 import '../../shared/design/design.dart';
 import '../../m4_donation_management/donate_screen.dart' show reopenUnsavedGuestReceipt;
+import '../../m10_beneficiary_distribution/family_public_screens.dart' show openCheckStatus, openRegisterFamily;
 import '../../m4_donation_management/donor_screens.dart' show DonateScreen;
 import '../../m1_user_management/login_screen.dart';
 import '../../shared/blur_popup.dart';
@@ -280,6 +281,8 @@ class _LandingScreenState extends State<LandingScreen> {
                             onDonateAsGuest: api.continueAsGuest,
                             onDonate: _donate,
                             onOpen: _openReport,
+                            onRegisterFamily: () => openRegisterFamily(context),
+                            onCheckFamilyStatus: () => openCheckStatus(context),
                           ),
                           LandingAboutCollage(
                             stats: data?.stats,

@@ -20,7 +20,15 @@ export '../m9_dashboards/csws_dashboard.dart' show CswsMainDashboard;
 
 /// Camera QR scanner. Returns the scanned text (e.g. DON-1A2B3C...).
 class ScannerPage extends StatefulWidget {
-  const ScannerPage({super.key});
+  /// Module 10 reuses it for a family's relief QR at the distribution.
+  final String title;
+  final String prompt;
+
+  const ScannerPage({
+    super.key,
+    this.title = 'Scan donation QR',
+    this.prompt = 'Point the camera at the donor\'s QR code',
+  });
 
   @override
   State<ScannerPage> createState() => _ScannerPageState();
@@ -85,7 +93,7 @@ class _ScannerPageState extends State<ScannerPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(title: const Text('Scan donation QR')),
+      appBar: AppBar(title: Text(widget.title)),
       body: Stack(
         children: [
           MobileScanner(
@@ -119,13 +127,13 @@ class _ScannerPageState extends State<ScannerPage> {
               ),
             ),
           ),
-          const Align(
+          Align(
             alignment: Alignment.bottomCenter,
             child: Padding(
-              padding: EdgeInsets.all(24),
+              padding: const EdgeInsets.all(24),
               child: Text(
-                'Point the camera at the donor\'s QR code',
-                style: TextStyle(color: Colors.white, fontSize: 16),
+                widget.prompt,
+                style: const TextStyle(color: Colors.white, fontSize: 16),
               ),
             ),
           ),

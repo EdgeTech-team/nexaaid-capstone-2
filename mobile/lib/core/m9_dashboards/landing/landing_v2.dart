@@ -26,6 +26,11 @@ class LandingHeroBanner extends StatefulWidget {
   final void Function(Map<String, dynamic> report) onDonate;
   final void Function(Map<String, dynamic> report) onOpen;
 
+  /// Module 10: families affected by a disaster (no account). Shown next
+  /// to "Donate as guest" when given.
+  final VoidCallback? onRegisterFamily;
+  final VoidCallback? onCheckFamilyStatus;
+
   const LandingHeroBanner({
     super.key,
     required this.reports,
@@ -35,6 +40,8 @@ class LandingHeroBanner extends StatefulWidget {
     required this.onDonateAsGuest,
     required this.onDonate,
     required this.onOpen,
+    this.onRegisterFamily,
+    this.onCheckFamilyStatus,
   });
 
   @override
@@ -168,6 +175,11 @@ class _LandingHeroBannerState extends State<LandingHeroBanner> {
             ],
           ),
         ),
+        if (widget.onRegisterFamily != null || widget.onCheckFamilyStatus != null)
+          _FamilyLinks(
+            onRegister: widget.onRegisterFamily,
+            onCheck: widget.onCheckFamilyStatus,
+          ),
         Gaps.v16,
         Wrap(
           spacing: Space.md,
@@ -754,6 +766,58 @@ class LandingTrustCards extends StatelessWidget {
           ),
           Gaps.v24,
           ...rows,
+        ],
+      ),
+    );
+  }
+}
+
+
+/// Module 10: "Affected by the disaster?" with Register your family and
+/// Check my relief status, under Donate as guest. Short words, big targets.
+class _FamilyLinks extends StatelessWidget {
+  final VoidCallback? onRegister;
+  final VoidCallback? onCheck;
+  const _FamilyLinks({this.onRegister, this.onCheck});
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context).textTheme;
+    final style = OutlinedButton.styleFrom(
+      foregroundColor: Colors.white,
+      side: const BorderSide(color: AppColors.harborMist),
+      minimumSize: const Size(0, 44),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: Space.xs),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Affected by the disaster?',
+            style: t.labelLarge?.copyWith(color: AppColors.harborMist),
+          ),
+          Gaps.v4,
+          Wrap(
+            spacing: Space.xs,
+            runSpacing: Space.xs,
+            children: [
+              if (onRegister != null)
+                OutlinedButton.icon(
+                  onPressed: onRegister,
+                  style: style,
+                  icon: const Icon(Icons.family_restroom),
+                  label: const Text('Register your family'),
+                ),
+              if (onCheck != null)
+                OutlinedButton.icon(
+                  onPressed: onCheck,
+                  style: style,
+                  icon: const Icon(Icons.search),
+                  label: const Text('Check my relief status'),
+                ),
+            ],
+          ),
         ],
       ),
     );

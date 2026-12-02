@@ -18,6 +18,7 @@ import '../shared/home_nav.dart';
 import 'hazard_barangay_field.dart';
 import 'multi_report.dart';
 import 'sms_original.dart';
+import '../m10_beneficiary_distribution/csws_family_screens.dart' show BeneficiaryCountsSection;
 
 // ---------------------------------------------------------------------------
 // Concerns2.txt 2.1: number limits. Must match the backend
@@ -2499,6 +2500,9 @@ class DashboardScreen extends StatelessWidget {
                 onTap: () => open('mine:Rejected'),
               ),
             ]),
+            // Module 10 (manuscript 7.2 / 4.1): families served, counts only.
+            Gaps.v16,
+            const BeneficiaryCountsSection(),
             // UC-CD2: which barangays still need help, not just how many.
             SectionHeader(
               'Most in need',

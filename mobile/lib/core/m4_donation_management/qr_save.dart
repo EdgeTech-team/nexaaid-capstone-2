@@ -27,6 +27,9 @@ Future<Uint8List> buildQrPass({
   required String reference,
   String? handover,
   String? forReport,
+  // Module 10: a family's relief QR uses the same pass with its own words.
+  String subtitle = 'Mandaue City donation QR',
+  String? instruction,
 }) async {
   const w = 720.0, h = 980.0, pad = 48.0;
   final recorder = ui.PictureRecorder();
@@ -76,7 +79,7 @@ Future<Uint8List> buildQrPass({
   }
 
   text('NexaAid', 58, size: 44, color: Colors.white, weight: FontWeight.w800);
-  text('Mandaue City donation QR', 116, size: 24, color: AppColors.harborMist);
+  text(subtitle, 116, size: 24, color: AppColors.harborMist);
 
   // QR code
   final codec = await ui.instantiateImageCodec(base64Decode(qrBase64));
@@ -104,9 +107,11 @@ Future<Uint8List> buildQrPass({
     family: 'monospace',
     letter: 1.5,
   );
-  final how = handover == 'Door to Door'
-      ? 'Show this to the CSWS team when they pick up your goods.'
-      : 'Show this at the CSWS office when you drop off your goods.';
+  final how =
+      instruction ??
+      (handover == 'Door to Door'
+          ? 'Show this to the CSWS team when they pick up your goods.'
+          : 'Show this at the CSWS office when you drop off your goods.');
   text(how, qrTop + qrSize + 84, size: 24, color: AppColors.ink);
   if (forReport != null && forReport.trim().isNotEmpty) {
     text(
@@ -132,6 +137,9 @@ Future<bool?> saveQrImage(
   required String reference,
   String? handover,
   String? forReport,
+  String subtitle = 'Mandaue City donation QR',
+  String? instruction,
+  String dialogTitle = 'Save your donation QR',
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   bool? saved;
@@ -142,9 +150,11 @@ Future<bool?> saveQrImage(
       reference: reference,
       handover: handover,
       forReport: forReport,
+      subtitle: subtitle,
+      instruction: instruction,
     );
     final where = await FilePicker.saveFile(
-      dialogTitle: 'Save your donation QR',
+      dialogTitle: dialogTitle,
       fileName: 'NexaAid-QR-$reference.png',
       bytes: bytes,
       mimeType: 'image/png',
@@ -206,6 +216,12 @@ class SaveQrButton extends StatefulWidget {
   final String? forReport;
   final ValueChanged<bool?>? onResult;
 
+  /// Module 10: the family relief QR uses its own words on the same pass.
+  final String subtitle;
+  final String? instruction;
+  final String label;
+  final String dialogTitle;
+
   const SaveQrButton({
     super.key,
     required this.qrBase64,
@@ -213,6 +229,10 @@ class SaveQrButton extends StatefulWidget {
     this.handover,
     this.forReport,
     this.onResult,
+    this.subtitle = 'Mandaue City donation QR',
+    this.instruction,
+    this.label = 'Save QR image',
+    this.dialogTitle = 'Save your donation QR',
   });
 
   @override
@@ -232,6 +252,9 @@ class _SaveQrButtonState extends State<SaveQrButton> {
       reference: widget.reference,
       handover: widget.handover,
       forReport: widget.forReport,
+      subtitle: widget.subtitle,
+      instruction: widget.instruction,
+      dialogTitle: widget.dialogTitle,
     );
     if (!mounted) return;
     setState(() => _busy = false);
@@ -248,7 +271,7 @@ class _SaveQrButtonState extends State<SaveQrButton> {
               child: CircularProgressIndicator(strokeWidth: 2),
             )
           : const Icon(Icons.download_outlined),
-      label: const Text('Save QR image'),
+      label: Text(widget.label),
     );
   }
 }

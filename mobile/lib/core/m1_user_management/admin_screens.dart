@@ -16,6 +16,7 @@ import '../shared/widgets.dart';
 import '../m4_donation_management/entry_report_views.dart';
 import '../shared/home_nav.dart';
 import '../shared/item_amounts.dart';
+import '../m10_beneficiary_distribution/family_common.dart' show FamiliesServedBar, asInt;
 
 // ---------------------------------------------------------------------------
 // UC-A4 / manuscript 7.7 Administrator dashboard
@@ -1052,6 +1053,19 @@ class BarangayDashboard extends StatelessWidget {
               'Barangay ${m['barangay'] ?? ''} Dashboard',
               subtitle: roleLine(),
             ),
+            // Module 10: "X of Y families served" for this barangay.
+            if (m['beneficiaries'] is Map) ...[
+              FamiliesServedBar(
+                title: 'Families served',
+                served: asInt((m['beneficiaries'] as Map)['families_served']),
+                affected: (m['beneficiaries'] as Map)['affected_families'] == null
+                    ? null
+                    : asInt((m['beneficiaries'] as Map)['affected_families']),
+              ),
+              if (asInt((m['beneficiaries'] as Map)['returns_pending']) > 0)
+                const Text('Return pending: CSWS has not confirmed the returned goods yet.'),
+              Gaps.v16,
+            ],
             // 9.7 (testing): each card opens the donations behind it; Aid
             // acknowledged goes to the Incoming aid tab.
             StatGrid([

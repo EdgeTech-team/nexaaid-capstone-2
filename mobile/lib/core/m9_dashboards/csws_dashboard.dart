@@ -12,6 +12,7 @@ import '../shared/home_nav.dart';
 import '../m7_logistics_support/ops_screens.dart' show showDeliveryHistory;
 import '../m8_delivery_tracking/scheduled_deliveries.dart';
 import '../shared/widgets.dart';
+import '../m10_beneficiary_distribution/csws_family_screens.dart' show CswsFamiliesSection;
 
 // ---------------------------------------------------------------------------
 // CSWS Main Office dashboard (Nov 23, 2026).
@@ -354,6 +355,12 @@ class _Overview extends StatelessWidget {
           subtitle: 'CSWS Main Office',
         ),
         cards,
+        // Module 10: families served, reports to review, returns, complaints.
+        if (m['beneficiaries'] is Map) ...[
+          Gaps.v16,
+          CswsFamiliesSection(data: m['beneficiaries'] as Map),
+          Gaps.v16,
+        ],
         ScheduledDeliveriesCard(
           deliveries: scheduled,
           onOpen: (d) => showDeliveryHistory(context, d['delivery_id'] as int),

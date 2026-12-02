@@ -16,6 +16,8 @@ import '../m4_donation_management/donor_screens.dart' show DonateScreen;
 import '../m2_disaster_reporting/event_screen.dart' show EventLink, openEvent;
 import '../shared/paginated_list.dart';
 import '../shared/widgets.dart';
+import '../m10_beneficiary_distribution/csws_family_screens.dart' show openFamilyComplaints;
+import '../m10_beneficiary_distribution/distribution_report_screen.dart' show openDistributionReport;
 
 /// Where each notification opens (Oct 11 notes, Jenises): always the page
 /// that already exists in the app, a tab of the bottom menu with the right
@@ -87,6 +89,21 @@ final Map<String, EntityOpener> notificationDestinations = {
     }
   },
   'donation': (c, id, event) => _openDonation(c, id),
+  // Module 10: new families registered (rep: that report, Pending first).
+  'beneficiary_report': (c, id, event) => _go(c, 'Families', view: 'pending', id: id),
+  // Module 10: distribution report submitted / reviewed / resumed / return.
+  'distribution': (c, id, event) {
+    switch (api.role) {
+      case Roles.barangay:
+        _go(c, 'Families', view: 'distribute', then: (ctx) => openDistributionReport(ctx, id));
+      case Roles.cswsMain:
+        openDistributionReport(c, id);
+      default:
+        break;
+    }
+  },
+  // Module 10: "Report a problem" from a family (CSWS Main Office only).
+  'beneficiary_complaint': (c, id, event) => openFamilyComplaints(c),
   'delivery': (c, id, event) {
     switch (api.role) {
       case Roles.barangay:

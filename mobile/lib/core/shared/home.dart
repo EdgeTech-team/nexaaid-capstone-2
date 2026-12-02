@@ -21,6 +21,7 @@ import '../m4_donation_management/records_screens.dart';
 import '../m2_disaster_reporting/report_screens.dart';
 import '../m2_disaster_reporting/sms_send_screen.dart';
 import 'widgets.dart';
+import '../m10_beneficiary_distribution/families_tab.dart';
 import '../m1_user_management/change_password_screen.dart';
 
 class _Tab {
@@ -137,6 +138,9 @@ List<_Tab> _tabsFor(String? role) {
           DeliveriesScreen(barangay: true),
         ), // 8.2-8.5
         _Tab('Overview', Icons.dashboard_outlined, BarangayDashboard()), // 9.7
+        // Module 10 (defense revision): verify families, give out goods,
+        // distribution reports.
+        _Tab('Families', Icons.family_restroom, FamiliesTab()),
         reports, // 2.4
         _Tab(
           'Records',

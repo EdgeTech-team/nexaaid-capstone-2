@@ -10,6 +10,7 @@ import '../shared/home_nav.dart';
 import '../shared/item_art.dart';
 import 'paged_donation_entries.dart';
 import '../shared/widgets.dart';
+import '../m10_beneficiary_distribution/family_common.dart' show FamiliesReachedLines;
 
 // ---------------------------------------------------------------------------
 // Ivan (simple donor screens): the donor / relief organization's Reports
@@ -204,6 +205,8 @@ class _MyGivingScreenState extends State<MyGivingScreen> {
                 onTap: () => _push(SupportedReportsScreen(reports: supported)),
               ),
             ]),
+            // Module 10: "A delivery carrying your donation reached N families".
+            const FamiliesReachedLines(),
             // ---- 2. Donation status -----------------------------------
             const SectionHeader(
               'Donation status',
