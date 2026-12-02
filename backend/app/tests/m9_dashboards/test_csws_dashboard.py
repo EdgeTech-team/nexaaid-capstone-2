@@ -34,24 +34,41 @@ def _page(client, t, path, **query):
     return r.json(), int(r.headers["X-Total-Count"])
 
 
-def _due_today(donation_id):
+MANILA = timezone(timedelta(hours=8))
+
+
+def _noon_in_manila(monkeypatch) -> datetime:
+    """Freeze the dashboard's clock at 12:00 today, Philippine time, so a
+    "due today" deadline stays inside today whenever the test runs (it
+    failed after 23:00 Manila with "now + 1 hour")."""
+    from core.m4_donation_management import donation_expiry
+    from core.m9_dashboards import csws_overview
+    noon = datetime.now(MANILA).replace(hour=12, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(donation_expiry, "now_utc", lambda: noon.astimezone(timezone.utc))
+    monkeypatch.setattr(csws_overview, "now_utc", lambda: noon.astimezone(timezone.utc))
+    return noon
+
+
+def _due_today(donation_id, noon: datetime):
+    """Due at 13:00 the same Philippine day: after "now", before midnight."""
     db = database.SessionLocal()
     try:
         db.get(PhysicalDonation, donation_id).expires_at = (
-            datetime.now(timezone.utc) + timedelta(hours=1))
+            noon + timedelta(hours=1)).astimezone(timezone.utc)
         db.commit()
     finally:
         db.close()
 
 
-def test_overview_four_cards_inventory_and_activity(api):
+def test_overview_four_cards_inventory_and_activity(api, monkeypatch):
     client, t = api
+    noon = _noon_in_manila(monkeypatch)
     rid = _report(client, t)
     _stock(client, t, rid, 60)
     ok(client.post("/deliveries/", headers=t["csws"], json={
         "report_id": rid, "destination_barangay_id": 1, "delivery_date": "2099-01-01T08:00:00",
         "items": [{"item_id": 1, "quantity": 10}]}), 201)
-    _due_today(_donate(client, t, rid, 7)["donation_id"])
+    _due_today(_donate(client, t, rid, 7)["donation_id"], noon)
     _donate(client, t, rid, 3)
 
     m = ok(client.get("/dashboard/csws-main", headers=t["csws"]))
