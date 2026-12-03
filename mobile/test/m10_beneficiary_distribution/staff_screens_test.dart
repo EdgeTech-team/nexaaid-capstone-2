@@ -34,6 +34,14 @@ Map<String, dynamic> report({
   'items': distribution()['stock'],
   'leftover_total': leftover,
   'walk_ins': 1,
+  'walk_in_list': [
+    {'household_id': 11, 'reference_no': 'BEN-2026-000011', 'first_name': 'Ben', 'family_name': 'Uy',
+     'sitio_name': 'Sitio Test', 'has_id_photo': false, 'no_id_reason': 'ID lost in the flood',
+     'status': 'Verified'},
+  ],
+  'warnings': ['1 walk-in had no ID photo.'],
+  'extra_care_served': 0,
+  'hold_until': null,
   'proxies': 2,
   'overrides': [
     {'release_no': 'RL-2026-000030', 'household_reference_no': 'BEN-2026-000009',
@@ -119,7 +127,18 @@ void main() {
       await tester.tap(find.text('Lorna Tan'));
       await tester.pumpAndSettle();
       await tapText(tester, 'Verify');
-      expect(s.to('/beneficiaries/7/verify'), hasLength(1));
+      // A dialog with the two checks; Verify stays off until both are ticked.
+      expect(find.text('Verify this family?'), findsOneWidget);
+      expect(s.to('/beneficiaries/7/verify'), isEmpty);
+      await tester.tap(find.byKey(const Key('verify-identity')));
+      await tester.pump();
+      final inDialog = find.descendant(of: find.byType(AlertDialog), matching: find.widgetWithText(FilledButton, 'Verify'));
+      expect(tester.widget<FilledButton>(inDialog).onPressed, isNull);
+      await tester.tap(find.byKey(const Key('verify-lives-here')));
+      await tester.pump();
+      await tester.tap(inDialog);
+      await tester.pumpAndSettle();
+      expect(s.body('/beneficiaries/7/verify'), {'identity_checked': true, 'lives_in_area': true});
       await tester.pump(const Duration(seconds: 6));
       await tester.pumpAndSettle();
     }, () => s.client);
@@ -137,8 +156,14 @@ void main() {
       await pump(tester, const DistributionReportScreen(id: 5));
       expect(find.text('2 of 40 families served'), findsOneWidget);
       expect(find.text('Walk-ins 1'), findsOneWidget);
-      expect(find.textContaining('Override RL-2026-000030 (BEN-2026-000009): Family of 12'), findsOneWidget);
-      expect(find.textContaining('Voided RL-2026-000031: Wrong family'), findsOneWidget);
+      expect(find.textContaining('Given again RL-2026-000030 (BEN-2026-000009): Family of 12'), findsOneWidget);
+      expect(find.textContaining('Cancelled RL-2026-000031: Wrong family'), findsOneWidget);
+      expect(find.text('Given again 1'), findsOneWidget);
+      expect(find.text('Cancelled 1'), findsOneWidget);
+      // Plain warnings and the walk-in list from the server.
+      expect(find.text('1 walk-in had no ID photo.'), findsOneWidget);
+      expect(find.textContaining('Ben Uy · BEN-2026-000011 · Sitio Test · No ID: ID lost in the flood'),
+          findsOneWidget);
       expect(find.textContaining('Cris Lim · BEN-2026-000012'), findsOneWidget);
       final send = find.widgetWithText(AppButton, 'Finish and send to CSWS');
       await tester.ensureVisible(send);

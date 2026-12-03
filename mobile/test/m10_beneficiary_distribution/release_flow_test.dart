@@ -1,10 +1,13 @@
 // Module 10: giving goods to a family, one screen per step.
 //  - find by BEN- number -> check -> receiver -> items (family pack, live
 //    balance) -> signature -> done with the release number
-//  - already received from this delivery: a warning dialog that needs a
-//    reason; the reason goes out as override_reason
+//  - already received goods today: "Give again" needs a reason (sent as
+//    override_reason) and a photo of the receiver
 //  - the server's 409 "already received" opens the same dialog
-//  - more than what is left cannot go on; Pending needs "verify now";
+//  - every save carries a client_ref; a lost answer is saved again with the
+//    same one
+//  - the family's own pack (bigger for a big family) is filled in
+//  - more than what is left cannot go on; Pending needs the two checks;
 //    Rejected and possible duplicates are blocked
 import 'dart:convert';
 
@@ -15,6 +18,7 @@ import 'package:mobile/core/m10_beneficiary_distribution/family_scan.dart';
 import 'package:mobile/core/m10_beneficiary_distribution/release_flow.dart';
 import 'package:mobile/core/shared/api.dart';
 import 'package:mobile/core/shared/design/design.dart';
+import 'package:mobile/core/shared/upload_field.dart';
 
 import 'fake_family_server.dart';
 
@@ -82,6 +86,13 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Stands in for taking the receiver's photo (the camera is not in tests).
+  Future<void> attachPhoto(WidgetTester tester) async {
+    tester.widget<UploadField>(find.byKey(const Key('release-photo'))).onChanged(
+        const UploadedFile(fileId: 'photo-1', url: '/uploads/photo-1', contentType: 'image/jpeg'));
+    await tester.pump();
+  }
+
   FakeFamilyServer server(Map Function() findRow, {http.Response Function(http.Request)? release}) =>
       FakeFamilyServer((req) => switch (req.url.path) {
             '/distributions/5/find' => json([findRow()]),
@@ -140,9 +151,9 @@ void main() {
     await http.runWithClient(() async {
       await pump(tester);
       await findByRef(tester);
-      expect(find.textContaining('Already received from this delivery: RL-2026-000021'), findsOneWidget);
+      expect(find.textContaining('Already received goods today: RL-2026-000021'), findsOneWidget);
       await next(tester);
-      expect(find.text('This family already received goods'), findsOneWidget);
+      expect(find.text('This family already received goods today'), findsOneWidget);
       // No reason: it does not go on.
       await tester.tap(find.text('Give again'));
       await tester.pumpAndSettle();
@@ -152,13 +163,21 @@ void main() {
       await tester.pumpAndSettle();
       await next(tester); // receiver
       await next(tester); // items
+      // Giving again needs a photo of the person receiving.
+      expect(find.text('Photo of the person receiving (needed)'), findsOneWidget);
       await signAndSave(tester);
-      expect(s.body('/distributions/5/releases')['override_reason'], 'Family of 12');
+      expect(find.text('Take a photo of the person receiving. It is needed when giving again.'), findsOneWidget);
+      expect(s.to('/distributions/5/releases'), isEmpty);
+      await attachPhoto(tester);
+      await signAndSave(tester);
+      final body = s.body('/distributions/5/releases');
+      expect(body['override_reason'], 'Family of 12');
+      expect(body['photo_file_id'], 'photo-1');
       expect(find.text('Goods given'), findsOneWidget);
     }, () => s.client);
   });
 
-  testWidgets('the server\'s 409 opens the same override dialog and resends', (tester) async {
+  testWidgets('the server\'s 409 opens the same "Give again" dialog and resends', (tester) async {
     var calls = 0;
     final s = server(() => found(), release: (req) {
       calls++;
@@ -178,8 +197,9 @@ void main() {
       await next(tester);
       await next(tester);
       await next(tester);
+      await attachPhoto(tester);
       await signAndSave(tester);
-      expect(find.text('This family already received goods'), findsOneWidget);
+      expect(find.text('This family already received goods today'), findsOneWidget);
       await tester.enterText(find.byType(TextFormField).last, 'Second round');
       await tester.runAsync(() async {
         await tester.tap(find.text('Give again'));
@@ -189,6 +209,8 @@ void main() {
       final sent = s.to('/distributions/5/releases').toList();
       expect(sent, hasLength(2));
       expect(jsonDecode(sent.last.body)['override_reason'], 'Second round');
+      // Nothing was saved the first time: the same client_ref goes again.
+      expect(jsonDecode(sent.last.body)['client_ref'], jsonDecode(sent.first.body)['client_ref']);
       // The same signature upload is used again, not a second one.
       expect(s.to('/uploads'), hasLength(1));
       expect(find.text('RL-2026-000022'), findsOneWidget);
@@ -213,20 +235,94 @@ void main() {
     }, () => s.client);
   });
 
-  testWidgets('Pending needs "verify now"; it goes out as verify_now', (tester) async {
+  testWidgets('Pending needs both checks; they go out with verify_now', (tester) async {
     final s = server(() => found(status: 'Pending', block: 'Pending'));
     await http.runWithClient(() async {
       await pump(tester);
       await findByRef(tester);
-      expect(find.text('Not checked yet. Look at their ID, then verify them now.'), findsOneWidget);
+      expect(find.text('Not checked yet. Check both, then you can give the goods.'), findsOneWidget);
       expect(tester.widget<AppButton>(find.widgetWithText(AppButton, 'Next')).onPressed, isNull);
-      await tester.tap(find.byKey(const Key('verify-now')));
+      await tester.tap(find.byKey(const Key('verify-identity')));
+      await tester.pump();
+      // One check is not enough.
+      expect(tester.widget<AppButton>(find.widgetWithText(AppButton, 'Next')).onPressed, isNull);
+      await tester.tap(find.byKey(const Key('verify-lives-here')));
       await tester.pump();
       await next(tester);
       await next(tester);
       await next(tester);
       await signAndSave(tester);
-      expect(s.body('/distributions/5/releases')['verify_now'], true);
+      final body = s.body('/distributions/5/releases');
+      expect((body['verify_now'], body['identity_checked'], body['lives_in_area']), (true, true, true));
+    }, () => s.client);
+  });
+
+  testWidgets('someone else receiving needs a photo', (tester) async {
+    final s = server(() => found());
+    await http.runWithClient(() async {
+      await pump(tester);
+      await findByRef(tester);
+      await next(tester);
+      await tester.tap(find.text('Someone else'));
+      await tester.pump();
+      await tester.enterText(find.widgetWithText(TextFormField, 'Their full name'), 'Rosa Cruz');
+      await tester.enterText(find.widgetWithText(TextFormField, 'Relationship to the family head'), 'Neighbor');
+      await tester.pump();
+      await next(tester);
+      await next(tester);
+      expect(find.text('Photo of the person receiving (needed)'), findsOneWidget);
+      await signAndSave(tester);
+      expect(s.to('/distributions/5/releases'), isEmpty);
+      await attachPhoto(tester);
+      await signAndSave(tester);
+      expect(s.body('/distributions/5/releases')['photo_file_id'], 'photo-1');
+    }, () => s.client);
+  });
+
+  testWidgets('a lost answer: saving again sends the same client_ref', (tester) async {
+    var calls = 0;
+    final s = server(() => found(), release: (req) {
+      calls++;
+      return calls == 1 ? throw http.ClientException('offline') : json(releaseOut(), 200);
+    });
+    await http.runWithClient(() async {
+      await pump(tester);
+      await findByRef(tester);
+      await next(tester);
+      await next(tester);
+      await next(tester);
+      await signAndSave(tester);
+      expect(find.textContaining('It will not be recorded twice.'), findsOneWidget);
+      await signAndSave(tester);
+      final sent = s.to('/distributions/5/releases').toList();
+      expect(sent, hasLength(2));
+      final first = jsonDecode(sent.first.body)['client_ref'] as String;
+      expect(first, matches(RegExp(r'^[a-f0-9]{32}$')));
+      expect(jsonDecode(sent.last.body)['client_ref'], first);
+      expect(find.text('Goods given'), findsOneWidget);
+    }, () => s.client);
+  });
+
+  testWidgets('a big family gets the bigger pack the server worked out', (tester) async {
+    final s = server(() => {
+          ...found(),
+          'member_count': 9,
+          'senior_count': 2,
+          'needs_extra_care': true,
+          'pack': [
+            {'item_id': 1, 'quantity': 10},
+            {'item_id': 2, 'quantity': 8},
+          ],
+        });
+    await http.runWithClient(() async {
+      await pump(tester, dist: {...distribution(), 'large_family_from': 8});
+      await findByRef(tester);
+      expect(find.text('Extra care: 2 seniors'), findsOneWidget);
+      expect(find.text('Big family: the bigger pack is filled in.'), findsOneWidget);
+      await next(tester);
+      await next(tester);
+      expect(tester.widget<TextField>(find.byKey(const Key('qty-1'))).controller!.text, '10');
+      expect(tester.widget<TextField>(find.byKey(const Key('qty-2'))).controller!.text, '8');
     }, () => s.client);
   });
 

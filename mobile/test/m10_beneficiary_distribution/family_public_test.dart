@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:mobile/core/m10_beneficiary_distribution/family_common.dart';
 import 'package:mobile/core/m10_beneficiary_distribution/family_public_screens.dart';
 import 'package:mobile/core/m9_dashboards/landing/landing_v2.dart';
 import 'package:mobile/core/shared/api.dart';
@@ -50,6 +51,82 @@ void main() {
       expect(find.text('• 5 kg Rice'), findsOneWidget);
       expect(find.text('Received by Lorna Tan'), findsOneWidget);
       expect(find.textContaining('Keep your PIN safe'), findsNothing);
+    }, () => server.client);
+  });
+
+  testWidgets('scanning the family QR fills the reference; the phone is still asked', (tester) async {
+    addTearDown(resetMyFamilyScanner);
+    scanMyFamilyQr = (_) async => ' ben-2026-000042\n';
+    final server = FakeFamilyServer((req) =>
+        req.url.path == '/public/beneficiaries/status' ? json(statusOut()) : null);
+    await http.runWithClient(() async {
+      await pump(tester, const CheckStatusScreen());
+      await tester.tap(find.byKey(const Key('status-scan-qr')));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextFormField, 'BEN-2026-000042'), findsOneWidget);
+      // Nothing is sent on the scan alone: the QR is not proof by itself.
+      expect(server.to('/public/beneficiaries/status'), isEmpty);
+
+      await tester.enterText(find.widgetWithText(TextFormField, 'Phone number'), '09171234567');
+      await tester.tap(find.text('Check'));
+      await tester.pumpAndSettle();
+      expect(server.body('/public/beneficiaries/status'),
+          {'reference_no': 'BEN-2026-000042', 'phone': '09171234567'});
+    }, () => server.client);
+  });
+
+  testWidgets('a donation QR or another code is refused and the box is left alone', (tester) async {
+    addTearDown(resetMyFamilyScanner);
+    final codes = ['DON-1A2B3C4D', 'https://example.com', null];
+    scanMyFamilyQr = (_) async => codes.removeAt(0);
+    await pump(tester, const CheckStatusScreen(reference: 'BEN-2026-000007'));
+    await tester.tap(find.byKey(const Key('status-scan-qr')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('That is a donation QR'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('status-scan-qr')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('not a family relief QR'), findsOneWidget);
+    // Closing the camera changes nothing.
+    await tester.tap(find.byKey(const Key('status-scan-qr')));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextFormField, 'BEN-2026-000007'), findsOneWidget);
+  });
+
+  test('family size: 1 to 50', () {
+    expect(familySizeRule('0'), isNotNull);
+    expect(familySizeRule('51'), isNotNull);
+    expect(familySizeRule(''), isNotNull);
+    expect(familySizeRule('1'), isNull);
+    expect(familySizeRule('50'), isNull);
+  });
+
+  testWidgets('register: family size takes 2 digits; relationship is picked from a list', (tester) async {
+    final server = FakeFamilyServer((req) => req.url.path == '/lookups'
+        ? json({'barangays': [], 'sitios': []})
+        : null);
+    await http.runWithClient(() async {
+      await pump(tester, const RegisterFamilyScreen());
+      await tester.enterText(find.byKey(const Key('family-members')), '123');
+      await tester.pump();
+      expect(find.widgetWithText(TextFormField, '12'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Add a person'));
+      await tester.tap(find.text('Add a person'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      for (final r in ['Wife', 'Husband', 'Grandmother', 'Other relative']) {
+        expect(find.text(r), findsWidgets);
+      }
+      await tester.tap(find.text('Wife').last);
+      await tester.pumpAndSettle();
+      // A relationship with no name is caught before anything is sent.
+      await tester.ensureVisible(find.text('Register my family'));
+      await tester.tap(find.text('Register my family'));
+      await tester.pumpAndSettle();
+      expect(server.to('/public/beneficiaries'), isEmpty);
+      expect(find.text('Required'), findsWidgets);
+      expect(familyRelationships, contains('Wife'));
     }, () => server.client);
   });
 
@@ -99,9 +176,15 @@ void main() {
       await tester.ensureVisible(find.text('Report a problem'));
       await tester.tap(find.text('Report a problem'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Wrong quantity').last);
+      await tester.pumpAndSettle();
+      // Which release: the family's own releases, or none.
+      expect(find.text(notAboutARelease), findsOneWidget);
+      await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('RL-2026-000022').last);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField).last, 'We got 2 kg only');
       await tester.tap(find.text('Send'));
@@ -110,6 +193,7 @@ void main() {
         'reference_no': 'BEN-2026-000007',
         'phone': '09171234567',
         'complaint_type': 'Wrong quantity',
+        'release_no': 'RL-2026-000022',
         'note': 'We got 2 kg only',
       });
       await tester.pump(const Duration(seconds: 6));

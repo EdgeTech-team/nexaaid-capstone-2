@@ -451,6 +451,7 @@ Future<Map<String, String>?> formDialog(
   String? message,
   required List<DialogField> fields,
   String confirm = 'Save',
+  String dismiss = 'Cancel',
 }) {
   final controllers = {
     for (final f in fields) f.key: TextEditingController(text: f.initial),
@@ -521,7 +522,7 @@ Future<Map<String, String>?> formDialog(
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(ctx),
-          child: const Text('Cancel'),
+          child: Text(dismiss),
         ),
         FilledButton(
           onPressed: () {

@@ -177,7 +177,15 @@ class _ComplaintCard extends StatelessWidget {
               StatusChip('${c['status']}'),
             ],
           ),
-          Text('${c['reference_no']} · ${niceDate(c['created_at'])}', style: t.bodySmall),
+          Text('${c['reference_no']} · ${niceDate(c['created_at'])}'
+              '${c['days_open'] != null ? ' · open ${c['days_open']} day${c['days_open'] == 1 ? '' : 's'}' : ''}',
+              style: t.bodySmall),
+          if (c['overdue'] == true)
+            const Text('Waiting too long: please answer soon', style: TextStyle(color: AppColors.danger)),
+          if (c['release'] is Map)
+            Text('About ${(c['release'] as Map)['release_no']} · ${niceDate((c['release'] as Map)['released_at'])}'
+                ' · to ${(c['release'] as Map)['receiver_name']}'
+                '${(c['release'] as Map)['voided'] == true ? ' (cancelled)' : ''}', style: t.bodySmall),
           Gaps.v4,
           Text('${familyName(h)} · ${h['reference_no']} · ${h['barangay_name'] ?? ''}'
               '${h['phone'] != null ? ' · ${h['phone']}' : ''}'),
@@ -231,6 +239,22 @@ class CswsFamiliesSection extends StatelessWidget {
             onTap: () => openFamilyComplaints(context),
           ),
         ]),
+        if (asInt(data['complaints_overdue']) > 0) ...[
+          Gaps.v8,
+          NoteBox.danger('${data['complaints_overdue']} family complaint(s) open for a week or more.',
+              action: TextButton(onPressed: () => openFamilyComplaints(context), child: const Text('Open complaints'))),
+        ],
+        if (asInt(data['held_leftovers_overdue']) > 0) ...[
+          Gaps.v8,
+          NoteBox.warning('${data['held_leftovers_overdue']} barangay(s) kept leftovers past the hold deadline. '
+              'Ask them to send the goods back.',
+              action: TextButton(onPressed: () => openDistributionReviews(context), child: const Text('Open reports'))),
+        ],
+        if (asInt(data['reports_over_affected']) > 0) ...[
+          Gaps.v8,
+          NoteBox.warning('${data['reports_over_affected']} report(s) have more families registered than the '
+              'affected count. Check for duplicates.'),
+        ],
         Gaps.v12,
         FamiliesServedBar(
           title: 'All barangays',

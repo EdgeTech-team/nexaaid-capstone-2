@@ -155,7 +155,7 @@ void main() {
         final ongoing = s.to('/distributions', 'GET').last.url.queryParameters;
         expect((ongoing['report_id'], ongoing['status']), ('3', 'Ongoing'));
         expect(find.text('Give goods · Check'), findsOneWidget);
-        expect(find.text('Not checked yet. Look at their ID, then verify them now.'), findsOneWidget);
+        expect(find.text('Not checked yet. Check both, then you can give the goods.'), findsOneWidget);
       }, () => s.client);
     });
 

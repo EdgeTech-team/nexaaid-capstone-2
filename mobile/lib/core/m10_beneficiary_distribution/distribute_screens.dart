@@ -4,11 +4,11 @@
 //                         delivery the barangay confirmed receiving
 //   DistributionScreen    stock (received / given / returned / left),
 //                         families served, the family pack and its estimate,
-//                         Give goods, Walk-in, Releases (void the same day),
-//                         Distribution report
+//                         Give goods, Walk-in, Releases (a release can be
+//                         cancelled the same day), Distribution report
 //
 // One distribution per delivery; stock is what the barangay counted on the
-// receipt. Releases, voids, the pack and walk-ins only while Ongoing (the
+// receipt. Releases, cancelling, the pack and walk-ins only while Ongoing (the
 // backend refuses them otherwise; the buttons are hidden here too).
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -199,26 +199,33 @@ class _DistributionScreenState extends State<DistributionScreen> {
   Future<void> _editPack() async {
     final d = _d!;
     final stock = (d['stock'] as List).cast<Map>();
-    final pack = {for (final p in (d['pack'] as List).cast<Map>()) asInt(p['item_id']): asInt(p['quantity'])};
-    final saved = await showDialog<List<Map<String, int>>>(
+    final saved = await showDialog<Map<String, dynamic>>(
       context: context,
-      builder: (_) => _PackDialog(stock: stock, pack: pack),
+      builder: (_) => PackDialog(
+        stock: stock,
+        pack: (d['pack'] as List).cast<Map>(),
+        largeFamilyFrom: d['large_family_from'] == null ? null : asInt(d['large_family_from']),
+      ),
     );
     if (saved == null || !mounted) return;
-    final r = await act(context, () => api.put('/distributions/${widget.id}/pack', body: {'items': saved}),
+    final r = await act(context, () => api.put('/distributions/${widget.id}/pack', body: saved),
         success: 'Family pack saved');
     if (r.ok) _load();
   }
 
-  Future<void> _void(Map rel) async {
+  /// "Cancel this release" (the server's void): only on the same day; the
+  /// goods go back to what is left. The family gets a text if it has a phone.
+  Future<void> _cancelRelease(Map rel) async {
     final v = await formDialog(context,
-        title: 'Void ${rel['release_no']}?',
-        message: 'Only today. The goods count as not given out again.',
-        confirm: 'Void',
-        fields: const [DialogField('reason', 'Reason', hint: 'e.g. Released to the wrong family')]);
+        title: 'Cancel release ${rel['release_no']}?',
+        message: 'Use this only for a mistake, on the same day. The goods count as not given, '
+            'and go back to what is left.',
+        confirm: 'Cancel this release',
+        dismiss: 'Keep it',
+        fields: const [DialogField('reason', 'Why cancel it?', hint: 'e.g. Recorded for the wrong family')]);
     if (v == null || !mounted) return;
     final r = await act(context, () => api.post('/releases/${rel['release_id']}/void', body: {'reason': v['reason']}),
-        success: 'Release voided');
+        success: 'Release cancelled');
     if (r.ok) _load();
   }
 
@@ -269,6 +276,13 @@ class _DistributionScreenState extends State<DistributionScreen> {
                     const Text('Not set yet. Set what each family gets.')
                   else ...[
                     for (final p in (d['pack'] as List).cast<Map>()) Text('• ${itemLine(p)}'),
+                    if (d['large_family_from'] != null) ...[
+                      Gaps.v4,
+                      Text('Families of ${d['large_family_from']} or more get: ${[
+                        for (final p in (d['pack'] as List).cast<Map>())
+                          itemLine({...p, 'quantity': p['large_quantity'] ?? p['quantity']}),
+                      ].join(', ')}'),
+                    ],
                     Gaps.v4,
                     Text('Enough for about ${d['families_covered_estimate']} more families.',
                         style: t.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
@@ -304,8 +318,8 @@ class _DistributionScreenState extends State<DistributionScreen> {
                   Text('Goods given out (${_releases.length})', style: t.titleMedium),
                   for (final r in _releases)
                     ReleaseTile(r,
-                        onVoid: _rep && d['status'] == 'Ongoing' && r['voided_at'] == null && _today(r['released_at'])
-                            ? () => _void(r)
+                        onCancel: _rep && d['status'] == 'Ongoing' && r['voided_at'] == null && _today(r['released_at'])
+                            ? () => _cancelRelease(r)
                             : null),
                   Gaps.v32,
                 ],
@@ -314,7 +328,7 @@ class _DistributionScreenState extends State<DistributionScreen> {
     );
   }
 
-  /// Released today in the Philippines (UTC+8): it can still be voided.
+  /// Released today in the Philippines (UTC+8): it can still be cancelled.
   static bool _today(Object? iso) {
     final at = DateTime.tryParse('$iso');
     if (at == null) return false;
@@ -352,13 +366,13 @@ class StockTable extends StatelessWidget {
 
 class ReleaseTile extends StatelessWidget {
   final Map r;
-  final VoidCallback? onVoid;
-  const ReleaseTile(this.r, {super.key, this.onVoid});
+  final VoidCallback? onCancel;
+  const ReleaseTile(this.r, {super.key, this.onCancel});
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context).textTheme;
-    final voided = r['voided_at'] != null;
+    final cancelled = r['voided_at'] != null;
     return AppCard(
       child: Row(
         children: [
@@ -367,35 +381,70 @@ class ReleaseTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text('${r['release_no']} · ${r['household_reference_no'] ?? ''}',
-                    style: t.titleSmall?.copyWith(decoration: voided ? TextDecoration.lineThrough : null)),
+                    style: t.titleSmall?.copyWith(decoration: cancelled ? TextDecoration.lineThrough : null)),
                 Text([for (final i in ((r['items'] as List?) ?? const []).cast<Map>()) itemLine(i)].join(', ')),
-                Text('To ${r['receiver_name']}${r['is_override'] == true ? ' · override: ${r['override_reason']}' : ''}',
-                    style: t.bodySmall),
-                if (voided) Text('Voided: ${r['void_reason']}', style: const TextStyle(color: AppColors.danger)),
+                Text('To ${r['receiver_name']}', style: t.bodySmall),
+                if (r['is_override'] == true)
+                  Text('Given again: ${r['override_reason']}', style: const TextStyle(color: warningColor)),
+                if (cancelled) Text('Cancelled: ${r['void_reason']}', style: const TextStyle(color: AppColors.danger)),
               ],
             ),
           ),
-          if (onVoid != null) TextButton(onPressed: onVoid, child: const Text('Void')),
+          if (onCancel != null) TextButton(onPressed: onCancel, child: const Text('Cancel this release')),
         ],
       ),
     );
   }
 }
 
-class _PackDialog extends StatefulWidget {
+/// The family pack, with an optional bigger pack for big families. Returns
+/// the PUT /distributions/{id}/pack body, or null when cancelled.
+class PackDialog extends StatefulWidget {
   final List<Map> stock;
-  final Map<int, int> pack;
-  const _PackDialog({required this.stock, required this.pack});
+  final List<Map> pack;
+  final int? largeFamilyFrom;
+  const PackDialog({super.key, required this.stock, required this.pack, this.largeFamilyFrom});
 
   @override
-  State<_PackDialog> createState() => _PackDialogState();
+  State<PackDialog> createState() => _PackDialogState();
 }
 
-class _PackDialogState extends State<_PackDialog> {
+class _PackDialogState extends State<PackDialog> {
+  late final _byItem = {for (final p in widget.pack) asInt(p['item_id']): p};
   late final _qty = {
     for (final s in widget.stock)
-      asInt(s['item_id']): TextEditingController(text: widget.pack[asInt(s['item_id'])]?.toString() ?? ''),
+      asInt(s['item_id']): TextEditingController(text: _byItem[asInt(s['item_id'])]?['quantity']?.toString() ?? ''),
   };
+  late final _large = {
+    for (final s in widget.stock)
+      asInt(s['item_id']):
+          TextEditingController(text: _byItem[asInt(s['item_id'])]?['large_quantity']?.toString() ?? ''),
+  };
+  late bool _big = widget.largeFamilyFrom != null;
+  late final _from = TextEditingController(text: widget.largeFamilyFrom?.toString() ?? '');
+  String? _error;
+
+  void _save() {
+    final from = int.tryParse(_from.text.trim());
+    if (_big && (from == null || from < 2 || from > maxFamilyMembers)) {
+      setState(() => _error = 'Families of how many people? Type 2 to $maxFamilyMembers.');
+      return;
+    }
+    final items = [
+      for (final e in _qty.entries)
+        if ((int.tryParse(e.value.text) ?? 0) > 0)
+          {
+            'item_id': e.key,
+            'quantity': int.parse(e.value.text),
+            if (_big && (int.tryParse(_large[e.key]!.text) ?? 0) > 0) 'large_quantity': int.parse(_large[e.key]!.text),
+          },
+    ];
+    if (items.isEmpty) {
+      setState(() => _error = 'Put at least one item in the pack.');
+      return;
+    }
+    Navigator.pop(context, {'items': items, 'large_family_from': _big ? from : null});
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -411,6 +460,7 @@ class _PackDialogState extends State<_PackDialog> {
               Padding(
                 padding: const EdgeInsets.only(bottom: Space.xs),
                 child: TextField(
+                  key: Key('pack-${s['item_id']}'),
                   controller: _qty[asInt(s['item_id'])],
                   keyboardType: TextInputType.number,
                   inputFormatters: [FilteringTextInputFormatter.digitsOnly],
@@ -420,22 +470,44 @@ class _PackDialogState extends State<_PackDialog> {
                   ),
                 ),
               ),
+            SwitchListTile(
+              key: const Key('pack-big'),
+              contentPadding: EdgeInsets.zero,
+              value: _big,
+              onChanged: (v) => setState(() => _big = v),
+              title: const Text('Bigger pack for big families'),
+            ),
+            if (_big) ...[
+              TextField(
+                key: const Key('pack-big-from'),
+                controller: _from,
+                keyboardType: TextInputType.number,
+                inputFormatters: familySizeFormatters,
+                decoration: const InputDecoration(labelText: 'For families of how many people or more?'),
+              ),
+              Gaps.v8,
+              for (final s in widget.stock)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: Space.xs),
+                  child: TextField(
+                    key: Key('pack-big-${s['item_id']}'),
+                    controller: _large[asInt(s['item_id'])],
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                    decoration: InputDecoration(
+                      labelText: 'Big family: ${s['item_name']} (${s['unit'] ?? ''})',
+                      helperText: 'Empty = same as the normal pack',
+                    ),
+                  ),
+                ),
+            ],
+            if (_error != null) Text(_error!, style: const TextStyle(color: AppColors.danger)),
           ],
         ),
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(
-          onPressed: () {
-            final items = [
-              for (final e in _qty.entries)
-                if ((int.tryParse(e.value.text) ?? 0) > 0) {'item_id': e.key, 'quantity': int.parse(e.value.text)},
-            ];
-            if (items.isEmpty) return;
-            Navigator.pop(context, items);
-          },
-          child: const Text('Save'),
-        ),
+        FilledButton(onPressed: _save, child: const Text('Save')),
       ],
     );
   }

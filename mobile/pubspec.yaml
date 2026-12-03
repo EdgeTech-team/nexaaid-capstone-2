@@ -33,6 +33,8 @@ dependencies:
   web_socket_channel: ^3.0.3
   # CSWS dashboard (Nov 23): single-color item icons drawn from SVG files.
   flutter_svg: ^2.4.0
+  zxing2: ^0.2.4
+  image: ^4.13.1
 
 dev_dependencies:
   flutter_test:

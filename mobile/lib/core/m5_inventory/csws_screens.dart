@@ -7,6 +7,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../shared/app_routes.dart';
 import '../shared/home_nav.dart';
 import '../shared/paginated_list.dart';
+import '../shared/qr_decode.dart';
 import '../m4_donation_management/paged_donation_entries.dart' show searchDebounce;
 import '../shared/widgets.dart';
 import 'batch_sheet.dart';
@@ -45,48 +46,49 @@ class _ScannerPageState extends State<ScannerPage> {
     super.dispose();
   }
 
-  void _found(BarcodeCapture? capture) {
-    if (done || capture == null) return;
-    final code = capture.barcodes
-        .map((b) => b.rawValue)
-        .whereType<String>()
-        .firstOrNull;
-    if (code == null) return;
+  void _found(BarcodeCapture? capture) => _done(
+    capture?.barcodes.map((b) => b.rawValue).whereType<String>().firstOrNull,
+  );
+
+  void _done(String? code) {
+    if (done || code == null) return;
     done = true;
     Navigator.of(context).pop(code);
   }
 
   /// Daniel (Oct 10): donors can save their QR as a picture and send it,
   /// e.g. by chat. Read the QR from that picture instead of the camera.
+  /// The plugin reads pictures only on Android/iOS/macOS; on the web (and
+  /// whenever it finds nothing) the pure-Dart reader tries the same bytes.
   Future<void> _fromPhoto() async {
     final messenger = ScaffoldMessenger.of(context);
     final photo = await ImagePicker().pickImage(source: ImageSource.gallery);
     if (photo == null || !mounted) return;
     setState(() => _reading = true);
-    BarcodeCapture? capture;
-    String? problem;
+    String? code;
     try {
-      capture = await _camera.analyzeImage(
+      final capture = await _camera.analyzeImage(
         photo.path,
         formats: const [BarcodeFormat.qrCode],
       );
-      if (capture == null || capture.barcodes.isEmpty) {
-        problem = 'No QR code found in that picture. Try a clearer one.';
-      }
-    } on UnsupportedError {
-      problem =
-          'Reading a QR from a picture does not work on this device. '
-          'Type the reference instead.';
+      code = capture?.barcodes.map((b) => b.rawValue).whereType<String>().firstOrNull;
     } catch (_) {
-      problem = 'Could not read that picture. Type the reference instead.';
+      // UnsupportedError on the web; anything else: try the Dart reader.
+    }
+    if (code == null) {
+      try {
+        code = decodeQrFromImage(await photo.readAsBytes());
+      } catch (_) {}
     }
     if (!mounted) return;
     setState(() => _reading = false);
-    if (problem != null) {
-      messenger.showSnackBar(SnackBar(content: Text(problem)));
+    if (code == null) {
+      messenger.showSnackBar(const SnackBar(
+        content: Text('No QR code found in that picture. Try a clearer one, or type the reference.'),
+      ));
       return;
     }
-    _found(capture);
+    _done(code);
   }
 
   @override

@@ -11,17 +11,40 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../m4_donation_management/qr_save.dart';
+import '../m5_inventory/csws_screens.dart' show ScannerPage;
 import '../shared/input_formatters.dart' show phoneFormatters;
 import '../shared/upload_field.dart';
 import '../shared/validators.dart';
 import '../shared/widgets.dart';
 import 'family_common.dart';
+import 'family_scan.dart' show familyReference;
 
 const _qrSubtitle = 'Family relief QR';
 const _qrInstruction = 'Show this at the barangay when goods are given out.';
+
+Future<String?> _myQrCamera(BuildContext context) => Navigator.of(context).push<String>(
+  MaterialPageRoute(
+    builder: (_) => const ScannerPage(
+      title: 'Scan your family QR',
+      prompt: 'Point the camera at your family relief QR',
+    ),
+  ),
+);
+
+/// "My relief status": opens the camera (or a saved QR picture) and returns
+/// the scanned text (null = closed). Widget tests replace it, then call
+/// [resetMyFamilyScanner].
+Future<String?> Function(BuildContext context) scanMyFamilyQr = _myQrCamera;
+
+@visibleForTesting
+void resetMyFamilyScanner() => scanMyFamilyQr = _myQrCamera;
+
+/// What to tell the family when [raw] is not their relief QR.
+String notMyFamilyQr(String raw) => raw.trim().toUpperCase().startsWith('DON-')
+    ? 'That is a donation QR. Scan your family relief QR (it starts with BEN-).'
+    : 'That is not a family relief QR. Scan the QR you got when you registered.';
 
 Future<void> openRegisterFamily(BuildContext context) => Navigator.of(context)
     .push(MaterialPageRoute(builder: (_) => const RegisterFamilyScreen()));
@@ -43,7 +66,7 @@ class RegisterFamilyScreen extends StatefulWidget {
 
 class _Claimant {
   final name = TextEditingController();
-  final relationship = TextEditingController();
+  String? relationship; // one of familyRelationships
 }
 
 class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
@@ -52,6 +75,8 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
   final _family = TextEditingController();
   final _phone = TextEditingController();
   final _members = TextEditingController();
+  final _idNumber = TextEditingController();
+  final _care = CareCounts();
   final _claimants = <_Claimant>[];
 
   List<Map> _barangays = const [];
@@ -69,6 +94,12 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
   void initState() {
     super.initState();
     _loadPlaces();
+  }
+
+  @override
+  void dispose() {
+    _care.dispose();
+    super.dispose();
   }
 
   Future<void> _loadPlaces() async {
@@ -121,11 +152,13 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
       'report_id': _reportId,
       'phone': _phone.text.trim(),
       'member_count': int.parse(_members.text.trim()),
+      ..._care.body(),
+      if (_idNumber.text.trim().isNotEmpty) 'id_number': _idNumber.text.trim(),
       'id_photo': {'file_id': _idPhoto!.fileId, 'claim_token': _idPhoto!.claimToken},
       'claimants': [
         for (final c in _claimants)
           if (c.name.text.trim().isNotEmpty)
-            {'full_name': c.name.text.trim(), 'relationship': c.relationship.text.trim()},
+            {'full_name': c.name.text.trim(), 'relationship': c.relationship},
       ],
       'consent': true,
     });
@@ -187,13 +220,19 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
             Gaps.v12,
             AppTextField(
               controller: _members,
+              key: const Key('family-members'),
               label: 'How many people in your family?',
+              helper: 'Count everyone living with you, including you (1 to $maxFamilyMembers).',
               keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              validator: (v) {
-                final n = int.tryParse((v ?? '').trim());
-                return n == null || n < 1 || n > 50 ? 'Enter a number from 1 to 50' : null;
-              },
+              inputFormatters: familySizeFormatters,
+              validator: familySizeRule,
+              onChanged: (_) => setState(() {}),
+            ),
+            Gaps.v16,
+            CareCountsFields(
+              counts: _care,
+              members: _members,
+              title: 'Does anyone in your family need extra care? (optional)',
             ),
             Gaps.v24,
             Text('Where you live', style: t.titleMedium),
@@ -262,6 +301,15 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
               errorText: _tried && _idPhoto == null ? 'Required' : null,
               onChanged: (f) => setState(() => _idPhoto = f),
             ),
+            Gaps.v12,
+            AppTextField(
+              key: const Key('family-id-number'),
+              controller: _idNumber,
+              label: 'ID number (optional)',
+              helper: 'As printed on the ID. We keep only a scrambled copy, to stop double registration.',
+              maxLength: 40,
+              validator: idNumberRule,
+            ),
             Gaps.v24,
             Text('Others who may get the goods for you (optional)', style: t.titleMedium),
             Text('For example your husband, wife or eldest child.', style: t.bodySmall),
@@ -271,12 +319,35 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
                 children: [
                   Expanded(
                     flex: 3,
-                    child: AppTextField(controller: c.name, label: 'Full name'),
+                    child: AppTextField(
+                      controller: c.name,
+                      label: 'Full name',
+                      textCapitalization: TextCapitalization.words,
+                      // A picked relationship needs a name to go with it.
+                      validator: (v) => (v ?? '').trim().isEmpty && c.relationship != null
+                          ? 'Required'
+                          : null,
+                    ),
                   ),
                   Gaps.h8,
                   Expanded(
                     flex: 2,
-                    child: AppTextField(controller: c.relationship, label: 'Relationship'),
+                    child: DropdownButtonFormField<String>(
+                      // Keyed by the person, not the row number: removing a
+                      // row above must not shift the picked values.
+                      key: ObjectKey(c),
+                      initialValue: c.relationship,
+                      isExpanded: true,
+                      decoration: const InputDecoration(labelText: 'Relationship'),
+                      items: [
+                        for (final r in familyRelationships)
+                          DropdownMenuItem(value: r, child: Text(r, overflow: TextOverflow.ellipsis)),
+                      ],
+                      onChanged: (v) => setState(() => c.relationship = v),
+                      validator: (v) => v == null && c.name.text.trim().isNotEmpty
+                          ? 'Choose one'
+                          : null,
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Remove',
@@ -443,6 +514,23 @@ class _CheckStatusScreenState extends State<CheckStatusScreen> {
     if (_usePin) 'pin': _secret.text.trim() else 'phone': _secret.text.trim(),
   };
 
+  /// The QR holds only the reference number: scanning fills that box, and
+  /// the family still types its phone or PIN (a QR seen or photographed at
+  /// the barangay must not open the family's record by itself).
+  Future<void> _scan() async {
+    final raw = await scanMyFamilyQr(context);
+    if (raw == null || !mounted) return;
+    final ref = familyReference(raw);
+    setState(() {
+      if (ref == null) {
+        _error = notMyFamilyQr(raw);
+      } else {
+        _reference.text = ref;
+        _error = null;
+      }
+    });
+  }
+
   Future<void> _check() async {
     // The form is gone once the status shows (a reload after "Report a
     // problem" re-sends the same proof).
@@ -481,8 +569,21 @@ class _CheckStatusScreenState extends State<CheckStatusScreen> {
               child: ListView(
                 padding: Space.page,
                 children: [
-                  const Text('Type your reference number and the phone number you registered with.'),
+                  const Text(
+                    'Scan your family QR or type your reference number. '
+                    'Then type the phone number you registered with.',
+                  ),
                   Gaps.v16,
+                  AppButton(
+                    'Scan my family QR',
+                    key: const Key('status-scan-qr'),
+                    icon: Icons.qr_code_scanner,
+                    variant: AppButtonVariant.secondary,
+                    expand: true,
+                    large: true,
+                    onPressed: _scan,
+                  ),
+                  Gaps.v12,
                   AppTextField(
                     controller: _reference,
                     label: 'Reference number',
@@ -612,7 +713,8 @@ class FamilyStatusView extends StatelessWidget {
                       StatusChip('${c['status']}'),
                     ],
                   ),
-                  Text('${c['reference_no']} · ${niceDate(c['created_at'])}', style: t.bodySmall),
+                  Text('${c['reference_no']} · ${niceDate(c['created_at'])}'
+                      '${c['release_no'] != null ? ' · about ${c['release_no']}' : ''}', style: t.bodySmall),
                   if (c['resolution_note'] != null) ...[
                     Gaps.v4,
                     Text('Answer from CSWS: ${c['resolution_note']}'),
@@ -627,7 +729,8 @@ class FamilyStatusView extends StatelessWidget {
             variant: AppButtonVariant.secondary,
             expand: true,
             onPressed: () async {
-              final sent = await reportProblem(context, proof);
+              final sent = await reportProblem(context, proof,
+                  releaseNos: [for (final r in releases) '${r['release_no']}']);
               if (sent) await onReload();
             },
           ),
@@ -676,16 +779,24 @@ const complaintTypes = [
   'Other',
 ];
 
-/// "Report a problem": returns true when it was sent.
-Future<bool> reportProblem(BuildContext context, Map<String, dynamic> proof) async {
+/// Choice in "Which release?" for a problem not about one release.
+const notAboutARelease = 'Not about one release';
+
+/// "Report a problem": returns true when it was sent. [releaseNos]: the
+/// family's releases; picking one links the problem to it.
+Future<bool> reportProblem(BuildContext context, Map<String, dynamic> proof,
+    {List<String> releaseNos = const []}) async {
   final v = await formDialog(
     context,
     title: 'Report a problem',
     message: 'This goes to the CSWS office only.',
     confirm: 'Send',
-    fields: const [
-      DialogField('type', 'What happened?', options: complaintTypes),
-      DialogField('note', 'Tell us more (needed for "Other")', required: false, multiline: true),
+    fields: [
+      const DialogField('type', 'What happened?', options: complaintTypes),
+      if (releaseNos.isNotEmpty)
+        DialogField('release', 'Which release?', required: false, initial: notAboutARelease,
+            options: [notAboutARelease, ...releaseNos]),
+      const DialogField('note', 'Tell us more (needed for "Other")', required: false, multiline: true),
     ],
   );
   if (v == null || !context.mounted) return false;
@@ -694,6 +805,7 @@ Future<bool> reportProblem(BuildContext context, Map<String, dynamic> proof) asy
     () => api.post('/public/beneficiaries/complaints', body: {
       ...proof,
       'complaint_type': v['type'],
+      if ((v['release'] ?? '').isNotEmpty && v['release'] != notAboutARelease) 'release_no': v['release'],
       if ((v['note'] ?? '').isNotEmpty) 'note': v['note'],
     }),
     success: 'Sent. CSWS will look into it. You will see the answer here.',

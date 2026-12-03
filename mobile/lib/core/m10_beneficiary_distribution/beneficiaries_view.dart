@@ -1,6 +1,7 @@
 // Module 10: the Barangay Receiving Representative's Beneficiaries list
 // (own barangay only, enforced by the backend), with the household actions:
-// Verify, Reject (reason), Reopen, Merge duplicate, Not a duplicate, Add
+// Verify (after two checks: ID seen, lives here), Reject (reason), Reopen,
+// Merge duplicate (with why it looks like one), Not a duplicate, Add
 // phone, and the ID photo. CSWS Main Office, the Administrator and the CSWS
 // Disaster Unit open the same list read-only.
 import 'dart:async';
@@ -136,6 +137,13 @@ class _BeneficiariesViewState extends State<BeneficiariesView> {
               ],
             ),
           ),
+        if (counts != null && counts['over_affected'] == true)
+          Padding(
+            padding: const EdgeInsets.only(bottom: Space.sm),
+            child: NoteBox.warning('${counts['registered']} families are registered but the report says '
+                '${counts['affected_families']} were affected. Check for duplicates, or ask for the report '
+                'to be updated.'),
+          ),
         if (_reportId != null)
           Padding(
             padding: const EdgeInsets.only(bottom: Space.xs),
@@ -238,8 +246,10 @@ class _HouseholdTile extends StatelessWidget {
                   ].join(' · '),
                   style: t.bodySmall,
                 ),
+                ExtraCareTag(h),
                 if (h['flagged'] == true)
-                  const Text('Possible duplicate', style: TextStyle(color: warningColor)),
+                  Text('Possible duplicate${h['duplicate_reason'] != null ? ': ${h['duplicate_reason']}' : ''}',
+                      style: const TextStyle(color: warningColor)),
                 if (h['registered_at_distribution'] == true)
                   Text('Walk-in', style: t.bodySmall),
               ],
@@ -392,8 +402,13 @@ class _HouseholdSheetState extends State<HouseholdSheet> {
                       '${h['member_count']} people',
                       h['phone'] ?? (h['has_lookup_pin'] == true ? 'No phone (has a PIN)' : 'No phone'),
                     ].join(' · ')),
+                    ExtraCareTag(h),
                     for (final c in ((h['claimants'] as List?) ?? const []).cast<Map>())
                       Text('May claim: ${c['full_name']} (${c['relationship']})'),
+                    if (h['anonymized'] == true) ...[
+                      Gaps.v8,
+                      const NoteBox('Personal details were removed after the keeping period (Data Privacy Act).'),
+                    ],
                     if (h['rejection_reason'] != null) ...[
                       Gaps.v8,
                       NoteBox.danger('Rejected: ${h['rejection_reason']}'),
@@ -402,7 +417,9 @@ class _HouseholdSheetState extends State<HouseholdSheet> {
                       Gaps.v8,
                       NoteBox.warning(
                         'Possible duplicate of ${(h['possible_duplicate_of'] as Map)['reference_no']} '
-                        '(${familyName(h['possible_duplicate_of'] as Map)}). Resolve it before giving goods.',
+                        '(${familyName(h['possible_duplicate_of'] as Map)})'
+                        '${h['duplicate_reason'] != null ? '. Why: ${h['duplicate_reason']}' : ''}. '
+                        'Resolve it before giving goods.',
                         action: widget.canAct
                             ? Wrap(
                                 spacing: Space.xs,
@@ -431,12 +448,18 @@ class _HouseholdSheetState extends State<HouseholdSheet> {
                     else
                       Text(h['id_photo_deleted'] == true
                           ? 'ID photo deleted after the retention period.'
+                          : h['no_id_reason'] != null
+                          ? 'No ID photo. Reason: ${h['no_id_reason']}'
                           : 'No ID photo.'),
+                    if (h['has_id_number'] == true) Text('ID number on file', style: t.bodySmall),
                     if (widget.canAct) ...[
                       Gaps.v12,
                       if (h['status'] == 'Pending' && h['flagged'] != true)
-                        AppButton('Verify', icon: Icons.verified, expand: true,
-                            onPressed: () => _do('/beneficiaries/${widget.id}/verify', done: 'Verified')),
+                        AppButton('Verify', icon: Icons.verified, expand: true, onPressed: () async {
+                          if (await askVerifyChecks(context) && mounted) {
+                            await _do('/beneficiaries/${widget.id}/verify', body: verifyChecksBody(), done: 'Verified');
+                          }
+                        }),
                       if (h['status'] != 'Rejected') ...[
                         Gaps.v8,
                         AppButton('Reject', icon: Icons.block, expand: true,

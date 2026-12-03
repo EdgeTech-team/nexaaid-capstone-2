@@ -2,8 +2,11 @@
 //
 // Barangay Receiving Representative: remarks, the leftover choice and an
 // optional proof photo, then Submit. After "Needs clarification" only those
-// three change (no releases, voids or pack changes), then Submit again.
-// Accepted with "Held for next round" and stock left: Resume.
+// three change (no releases, cancelled releases or pack changes), then
+// Submit again. Accepted with "Held for next round" and stock left: Resume
+// (until the hold deadline), or "Send leftovers back to CSWS" at any time.
+// Plain warnings at the top (many walk-ins, many cancelled releases, goods
+// given again, more families than the report's affected count).
 //
 // CSWS Main Office: Accept, or Needs clarification (a note is required).
 // "Return to CSWS": the return shows "Return pending" until CSWS Main Office
@@ -91,6 +94,28 @@ class _DistributionReportScreenState extends State<DistributionReportScreen> {
     }
   }
 
+  static bool _holdPassed(Map r) {
+    final until = DateTime.tryParse('${r['hold_until']}');
+    return until != null && until.isBefore(DateTime.now());
+  }
+
+  Future<void> _returnLeftovers() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Send the leftovers back to CSWS?'),
+        content: const Text('They can no longer be given out here. CSWS counts them when they arrive.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not now')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Send back')),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await _post('/distributions/${widget.id}/return-leftovers', const {}, 'Leftovers will go back to CSWS');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = _r;
@@ -118,6 +143,10 @@ class _DistributionReportScreenState extends State<DistributionReportScreen> {
           ],
         ),
         Text('${r['barangay_name'] ?? ''} · Delivery #${r['delivery_id']}', style: t.bodySmall),
+        for (final w in ((r['warnings'] as List?) ?? const []).cast<String>()) ...[
+          Gaps.v8,
+          NoteBox.warning(w),
+        ],
         if (status == 'Needs clarification' && r['review_note'] != null) ...[
           Gaps.v12,
           NoteBox.warning('CSWS asks: ${r['review_note']}'),
@@ -128,6 +157,9 @@ class _DistributionReportScreenState extends State<DistributionReportScreen> {
           affected: r['affected_families'] == null ? null : asInt(r['affected_families']),
         ),
         Text('Registered ${r['registered']} · Verified ${r['verified']}'),
+        if (asInt(r['extra_care_served']) > 0)
+          Text('${r['extra_care_served']} families served needed extra care (seniors, disability, '
+              'mothers, small children).', style: t.bodySmall),
         Gaps.v16,
         Text('Items', style: t.titleMedium),
         Table(
@@ -152,19 +184,28 @@ class _DistributionReportScreenState extends State<DistributionReportScreen> {
           runSpacing: Space.xs,
           children: [
             Text('Walk-ins ${r['walk_ins']}'),
-            Text('Given to a proxy ${r['proxies']}'),
-            Text('Overrides ${(r['overrides'] as List).length}'),
-            Text('Voided ${r['void_count']}'),
+            Text('Received for the family ${r['proxies']}'),
+            Text('Given again ${(r['overrides'] as List).length}'),
+            Text('Cancelled ${r['void_count']}'),
           ],
         ),
         for (final o in (r['overrides'] as List).cast<Map>())
-          Text('• Override ${o['release_no']} (${o['household_reference_no']}): ${o['reason']}', style: t.bodySmall),
+          Text('• Given again ${o['release_no']} (${o['household_reference_no']}): ${o['reason']}', style: t.bodySmall),
         for (final v in (r['voids'] as List).cast<Map>())
-          Text('• Voided ${v['release_no']}: ${v['reason']}', style: t.bodySmall),
+          Text('• Cancelled ${v['release_no']}: ${v['reason']}', style: t.bodySmall),
+        if (((r['walk_in_list'] as List?) ?? const []).isNotEmpty) ...[
+          Gaps.v16,
+          Text('Walk-in families (${(r['walk_in_list'] as List).length})', style: t.titleSmall),
+          for (final w in (r['walk_in_list'] as List).cast<Map>())
+            Text('• ${familyName(w)} · ${w['reference_no']}'
+                '${w['sitio_name'] != null ? ' · ${w['sitio_name']}' : ''}'
+                '${w['has_id_photo'] == true ? '' : ' · No ID: ${w['no_id_reason'] ?? 'no reason given'}'}'),
+        ],
         Gaps.v16,
         Text('Verified families who did not receive (${(r['not_served'] as List).length})', style: t.titleSmall),
         for (final h in (r['not_served'] as List).cast<Map>())
-          Text('• ${familyName(h)} · ${h['reference_no']}${h['sitio_name'] != null ? ' · ${h['sitio_name']}' : ''}'),
+          Text('• ${familyName(h)} · ${h['reference_no']}${h['sitio_name'] != null ? ' · ${h['sitio_name']}' : ''}'
+              '${h['needs_extra_care'] == true ? ' · extra care' : ''}'),
         if (ret != null) ...[
           Gaps.v16,
           ReturnCard(ret: ret, canConfirm: _csws && status == 'Accepted', onConfirmed: _load),
@@ -206,10 +247,24 @@ class _DistributionReportScreenState extends State<DistributionReportScreen> {
           Text('Remarks', style: t.titleSmall),
           Text('${r['remarks']}'),
         ],
-        if (_rep && status == 'Accepted' && r['leftover_action'] == 'Held for next round' && leftover > 0) ...[
+        if (status == 'Accepted' && r['leftover_action'] == 'Held for next round' && leftover > 0) ...[
           Gaps.v12,
-          AppButton('Resume: give out the held leftovers', icon: Icons.replay, expand: true, loading: _busy,
-              onPressed: () => _post('/distributions/${widget.id}/resume', const {}, 'Distribution resumed')),
+          if (r['hold_until'] != null)
+            _holdPassed(r)
+                ? NoteBox.danger('The leftovers could be held until ${niceDate(r['hold_until'])}. '
+                    'Send them back to CSWS now.')
+                : NoteBox.warning('Leftovers are held until ${niceDate(r['hold_until'])}. '
+                    'Give them out before then, or send them back to CSWS.'),
+          if (_rep) ...[
+            if (!_holdPassed(r)) ...[
+              Gaps.v12,
+              AppButton('Resume: give out the held leftovers', icon: Icons.replay, expand: true, loading: _busy,
+                  onPressed: () => _post('/distributions/${widget.id}/resume', const {}, 'Distribution resumed')),
+            ],
+            Gaps.v8,
+            AppButton('Send leftovers back to CSWS', icon: Icons.assignment_return_outlined, expand: true,
+                variant: AppButtonVariant.secondary, loading: _busy, onPressed: _returnLeftovers),
+          ],
         ],
         if (_csws && status == 'Submitted') ...[
           Gaps.v12,
