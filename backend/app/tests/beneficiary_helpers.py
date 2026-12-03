@@ -148,10 +148,16 @@ def make_delivery(report_id, barangay_id=1, lines=((1, 30, 30),), status="Confir
         db.close()
 
 
+# The rep's two checks before verifying (hh.verify).
+CHECKS = {"identity_checked": True, "lives_in_area": True}
+# A walk-in also needs an ID photo or the reason there is none.
+WALK_IN_OK = {**CHECKS, "no_id_reason": "ID lost in the flood"}
+
+
 def verified(client, t, report_id, who="brgy", **kw) -> int:
     """A registered household, verified by the rep; returns its id."""
     hid = household_id(register(client, report_id, **kw)["reference_no"])
-    r = client.post(f"/beneficiaries/{hid}/verify", headers=t[who])
+    r = client.post(f"/beneficiaries/{hid}/verify", headers=t[who], json=CHECKS)
     assert r.status_code == 200, r.text
     return hid
 
@@ -168,7 +174,20 @@ def signature(client, headers, purpose="release_signature") -> str:
     return r.json()["file_id"]
 
 
+def photo(client, headers) -> str:
+    return signature(client, headers, "release_photo")
+
+
 def release(client, t, dist_id, hid, items=None, who="brgy", **kw):
+    """A release; a photo of the receiver is added when the rule needs one
+    (someone else receives, or goods given again) unless the test passes
+    photo_file_id itself (None: send without)."""
+    if "photo_file_id" not in kw and (kw.get("override_reason") or kw.get("receiver_type") == "Other"):
+        kw["photo_file_id"] = photo(client, t[who])
+    if kw.get("photo_file_id", "x") is None:
+        kw.pop("photo_file_id")
+    if kw.get("verify_now"):
+        kw = {**CHECKS, **kw}
     body = {"household_id": hid, "receiver_type": "Head",
             "signature_file_id": signature(client, t[who]), **kw}
     if items is not None:

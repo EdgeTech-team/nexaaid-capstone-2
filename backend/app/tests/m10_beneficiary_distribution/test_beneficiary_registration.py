@@ -24,6 +24,7 @@ from core.m10_beneficiary_distribution.models import (
 from core.shared.upload_model import Upload
 from core.shared.uploads import purge_unclaimed
 from tests.beneficiary_helpers import (
+    CHECKS,
     add_sitios, db_session, household_id, id_upload, make_report, register, registration,
 )
 from tests.m1_user_management.test_role_flows import ok
@@ -125,8 +126,24 @@ def test_names_must_be_names(api):
 def test_too_many_claimants(api):
     client, _ = api
     rid = make_report()
-    many = [{"full_name": f"Member {chr(65 + i)}", "relationship": "Child"} for i in range(11)]
+    many = [{"full_name": f"Member {chr(65 + i)}", "relationship": "Son"} for i in range(11)]
     register(client, rid, expect=422, claimants=many)
+
+
+def test_relationship_comes_from_the_standard_list(api):
+    client, _ = api
+    rid = make_report()
+    bad = [{"full_name": "Pedro Cruz", "relationship": "Kumpare"}]
+    register(client, rid, expect=422, claimants=bad)
+    # Any letter case is stored as the list spells it.
+    hid = household_id(register(client, rid, claimants=[
+        {"full_name": "Pedro Cruz", "relationship": "  son-IN-law "}])["reference_no"])
+    db = db_session()
+    try:
+        rows = db.query(BeneficiaryClaimant).filter_by(household_id=hid).all()
+        assert [c.relationship_to_head for c in rows] == ["Son-in-law"]
+    finally:
+        db.close()
 
 
 # ------------------------------------------------------- report and place
@@ -203,11 +220,14 @@ def test_same_name_barangay_sitio_is_saved_but_flagged(api):
     assert h.possible_duplicate_of_id == household_id(first["reference_no"])
     assert h.flagged
 
-    # Another sitio or another report: not a duplicate.
+    # Another sitio: flagged too ("Same name, another sitio"); another report
+    # (not of the same disaster event): not a duplicate.
     add_sitios()
     other_sitio = register(client, rid, sitio_id=2)
     other_report = register(client, make_report())
-    assert _household(household_id(other_sitio["reference_no"])).possible_duplicate_of_id is None
+    flagged = _household(household_id(other_sitio["reference_no"]))
+    assert flagged.possible_duplicate_of_id == household_id(first["reference_no"])
+    assert flagged.duplicate_reason == "Same name, another sitio"
     assert _household(household_id(other_report["reference_no"])).possible_duplicate_of_id is None
 
 
@@ -319,7 +339,7 @@ def test_taken_phone_answer_reveals_nothing(api):
     bodies = []
     for step in (None, "verify", "reject"):
         if step == "verify":
-            ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"]))
+            ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"], json=CHECKS))
         if step == "reject":
             ok(client.post(f"/beneficiaries/{hid}/reject", headers=t["brgy"],
                            json={"reason": "Moved away"}))

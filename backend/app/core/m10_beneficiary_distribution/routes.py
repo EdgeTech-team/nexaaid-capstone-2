@@ -9,7 +9,7 @@ Staff
     GET  /beneficiaries/counts                 registered / verified / affected_families
     GET  /beneficiaries/{id}                   one household
     GET  /beneficiaries/{id}/id-photo          the ID photo (private, no-store)
-    POST /beneficiaries/{id}/verify            rep
+    POST /beneficiaries/{id}/verify            rep, both checks confirmed
     POST /beneficiaries/{id}/reject            rep, reason required
     POST /beneficiaries/{id}/reopen            rep (Rejected -> Pending)
     POST /beneficiaries/{id}/merge             rep: keep another, reject this one
@@ -21,18 +21,18 @@ import secrets
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from sqlalchemy.orm import Session
 
 from core.m1_user_management.auth import require_role
 from core.m2_disaster_reporting.report_model import DisasterReport
 from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import households as hh
-from core.m10_beneficiary_distribution import limits, lookup, notices
+from core.m10_beneficiary_distribution import limits, lookup, messages, notices
 from core.m10_beneficiary_distribution import retention  # noqa: F401  (registers the ID-photo clean-up)
 from core.m10_beneficiary_distribution.models import BeneficiaryHousehold, BeneficiaryReportClosure
 from core.m10_beneficiary_distribution.schemas import (
-    ComplaintIn, FamilyProofIn, HouseholdStatus, MergeIn, ReasonIn, RegistrationIn,
+    ComplaintIn, FamilyProofIn, HouseholdStatus, MergeIn, ReasonIn, RegistrationIn, VerifyChecksIn,
 )
 from core.shared.database import get_db
 from core.shared.pagination import PageParams, paginate_query, set_total_header
@@ -59,14 +59,16 @@ LOOKUP_HINT = ("Check your relief status on the NexaAid home page with this refe
 # Public
 # ---------------------------------------------------------------------------
 @public_router.post("", status_code=201)
-def register_household(payload: RegistrationIn, request: Request, db: Session = Depends(get_db)):
+def register_household(payload: RegistrationIn, request: Request, background: BackgroundTasks,
+                       db: Session = Depends(get_db)):
     """Landing page registration. Answers only with the new reference
     number: never anything about another family (not even whether a
     similar name was found)."""
-    ip = request.client.host if request.client else None
-    limits.check(ip)                                       # 429 per connection
+    ip = _ip(request)
+    limits.check(db, ip)                                   # 429 per connection
     if (payload.website or "").strip():                    # bot trap: answer as if saved
-        limits.record(ip)
+        limits.record(db, ip)
+        db.commit()
         year = datetime.now(timezone.utc).year
         fake = f"BEN-{year}-{secrets.randbelow(10**6):06d}"
         return {"reference_no": fake, "status": "Pending", "message": REGISTERED,
@@ -76,8 +78,10 @@ def register_household(payload: RegistrationIn, request: Request, db: Session = 
     photo = hh.claim_id_photo(db, payload.id_photo)
     h = hh.create_household(db, payload, photo, phone=payload.phone)
     notices.families_registered(db, h.report_id, h.barangay_id)
-    limits.record(ip)
+    messages.registered(db, h)
+    limits.record(db, ip)
     db.commit()
+    messages.after_commit(db, background)
     db.refresh(h)
     return {"reference_no": h.reference_no, "status": h.status,
             "message": REGISTERED, "lookup_hint": LOOKUP_HINT,
@@ -101,17 +105,21 @@ def open_reports(barangay_id: int, db: Session = Depends(get_db)):
             for r in reports]
 
 
+def _ip(request: Request):
+    return request.client.host if request.client else None
+
+
 @public_router.post("/status")
-def relief_status(payload: FamilyProofIn, db: Session = Depends(get_db)):
+def relief_status(payload: FamilyProofIn, request: Request, db: Session = Depends(get_db)):
     """"Check my relief status": reference number + phone, or + PIN. A POST,
     so the phone number never lands in an access log's query string."""
-    return lookup.status(db, lookup.identify(db, payload))
+    return lookup.status(db, lookup.identify(db, payload, _ip(request)))
 
 
 @public_router.post("/complaints", status_code=201)
-def report_problem(payload: ComplaintIn, db: Session = Depends(get_db)):
+def report_problem(payload: ComplaintIn, request: Request, db: Session = Depends(get_db)):
     """"Report a problem": goes to CSWS Main Office only, never the barangay."""
-    h = lookup.identify(db, payload)
+    h = lookup.identify(db, payload, _ip(request))
     c = lookup.complain(db, h, payload)
     db.commit()
     return {"complaint_id": c.complaint_id, "reference_no": c.reference_no, "status": c.status,
@@ -185,24 +193,26 @@ def household_id_photo(household_id: int, db: Session = Depends(get_db),
     return hh.id_photo_response(db, hh.scoped(db, user, household_id))
 
 
-def _act(db, user, household_id, action, *args):
+def _act(db, user, household_id, action, *args, background=None):
     h = hh.scoped(db, user, household_id)
     action(db, user, h, *args)
     db.commit()
+    messages.after_commit(db, background)
     db.refresh(h)
     return hh.view(db, h)
 
 
 @router.post("/{household_id}/verify")
-def verify_household(household_id: int, db: Session = Depends(get_db),
-                     user=Depends(require_role(*REP))):
-    return _act(db, user, household_id, hh.verify)
+def verify_household(household_id: int, payload: VerifyChecksIn, background: BackgroundTasks,
+                     db: Session = Depends(get_db), user=Depends(require_role(*REP))):
+    """Both checks must be confirmed (see hh.verify)."""
+    return _act(db, user, household_id, hh.verify, payload, background=background)
 
 
 @router.post("/{household_id}/reject")
-def reject_household(household_id: int, payload: ReasonIn, db: Session = Depends(get_db),
-                     user=Depends(require_role(*REP))):
-    return _act(db, user, household_id, hh.reject, payload.reason)
+def reject_household(household_id: int, payload: ReasonIn, background: BackgroundTasks,
+                     db: Session = Depends(get_db), user=Depends(require_role(*REP))):
+    return _act(db, user, household_id, hh.reject, payload.reason, background=background)
 
 
 @router.post("/{household_id}/reopen")

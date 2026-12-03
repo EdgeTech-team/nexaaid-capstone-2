@@ -12,6 +12,17 @@ from core.shared.validators import clean_person_name, clean_ph_mobile, clean_tex
 
 HouseholdStatus = Literal["Pending", "Verified", "Rejected"]
 MAX_CLAIMANTS = 10
+MAX_MEMBERS = 50          # also chk_beneficiary_households_member_count
+
+# A claimant's relationship to the family head: the app's dropdown shows
+# exactly these (family_common.dart familyRelationships).
+RELATIONSHIPS = (
+    "Wife", "Husband", "Son", "Daughter", "Father", "Mother", "Brother", "Sister",
+    "Grandfather", "Grandmother", "Grandson", "Granddaughter",
+    "Son-in-law", "Daughter-in-law", "Uncle", "Aunt", "Nephew", "Niece", "Cousin",
+    "Other relative",
+)
+_RELATIONSHIP_BY_KEY = {r.lower(): r for r in RELATIONSHIPS}
 
 
 class UploadRefIn(BaseModel):
@@ -33,10 +44,52 @@ class ClaimantIn(BaseModel):
     @field_validator("relationship")
     @classmethod
     def _relationship(cls, v):
-        return clean_text(v, "Relationship", 2, 50)
+        r = _RELATIONSHIP_BY_KEY.get(clean_text(v, "Relationship", 2, 50).lower())
+        if r is None:
+            raise ValueError("Choose the relationship from the list.")
+        return r
 
 
-class RegistrationIn(BaseModel):
+CARE_FIELDS = ("senior_count", "pwd_count", "pregnant_lactating_count", "child_under5_count")
+_CLIENT_REF = r"^[A-Za-z0-9-]{8,36}$"
+
+
+class _FamilyFacts(BaseModel):
+    """What both the public form and a walk-in tell about the family."""
+    member_count: int = Field(ge=1, le=MAX_MEMBERS)
+    # Who needs extra care (DSWD DAFAC): served first at the distribution.
+    senior_count: int = Field(default=0, ge=0, le=MAX_MEMBERS)
+    pwd_count: int = Field(default=0, ge=0, le=MAX_MEMBERS)
+    pregnant_lactating_count: int = Field(default=0, ge=0, le=MAX_MEMBERS)
+    child_under5_count: int = Field(default=0, ge=0, le=MAX_MEMBERS)
+    # Optional ID card number: only its HMAC is kept (duplicate check).
+    id_number: Optional[str] = Field(default=None, max_length=40)
+
+    @field_validator("id_number")
+    @classmethod
+    def _id_number(cls, v):
+        if v is None or not v.strip():
+            return None
+        if len("".join(ch for ch in v if ch.isalnum())) < 4:
+            raise ValueError("Type the ID number as printed on the card, or leave it empty.")
+        return v.strip()
+
+    @model_validator(mode="after")
+    def _care_within_family(self):
+        for f in CARE_FIELDS:
+            if getattr(self, f) > self.member_count:
+                raise ValueError("The number of seniors, PWDs, pregnant or nursing mothers and "
+                                 "young children cannot be more than the people in the family.")
+        return self
+
+
+class VerifyChecksIn(BaseModel):
+    """The rep confirms both before a family is verified."""
+    identity_checked: bool = False      # saw a valid ID, or a barangay official knows them
+    lives_in_area: bool = False         # lives in this barangay and was affected
+
+
+class RegistrationIn(_FamilyFacts):
     """POST /public/beneficiaries (landing page, no account)."""
     first_name: str
     family_name: str
@@ -44,7 +97,6 @@ class RegistrationIn(BaseModel):
     sitio_id: Optional[int] = None
     report_id: int
     phone: str
-    member_count: int = Field(ge=1, le=50)
     id_photo: UploadRefIn
     claimants: List[ClaimantIn] = Field(default_factory=list, max_length=MAX_CLAIMANTS)
     consent: bool
@@ -87,18 +139,34 @@ class MergeIn(BaseModel):
 
 
 # ---------------------------------------------------------------- phase 2
-class WalkInIn(BaseModel):
+class WalkInIn(_FamilyFacts, VerifyChecksIn):
     """POST /distributions/{id}/walk-in: a family not registered yet, entered
     by the rep at the distribution. The report and barangay come from the
-    distribution. Phone optional (a lookup PIN is made without one)."""
+    distribution. Phone optional (a lookup PIN is made without one).
+
+    A photo of their ID, or the reason there is none (e.g. lost in the
+    flood); and the rep's two verification checks, since a walk-in is
+    verified on the spot. CSWS sees every walk-in in the report review."""
     first_name: str
     family_name: str
     sitio_id: Optional[int] = None
     phone: Optional[str] = None
-    member_count: int = Field(ge=1, le=50)
     id_photo: Optional[UploadRefIn] = None
+    no_id_reason: Optional[str] = None
     claimants: List[ClaimantIn] = Field(default_factory=list, max_length=MAX_CLAIMANTS)
     consent: bool
+    client_ref: Optional[str] = Field(default=None, pattern=_CLIENT_REF)
+
+    @field_validator("no_id_reason")
+    @classmethod
+    def _no_id(cls, v):
+        return None if v is None or not v.strip() else clean_text(v, "Reason for no ID", 3, 200)
+
+    @model_validator(mode="after")
+    def _id_or_reason(self):
+        if self.id_photo is None and self.no_id_reason is None:
+            raise ValueError("Take a photo of their ID, or write why they have none.")
+        return self
 
     @field_validator("first_name")
     @classmethod
@@ -149,17 +217,33 @@ def _unique_items(items):
     return items
 
 
+class PackItemIn(ItemQty):
+    # For big families (PackIn.large_family_from); left out = the same.
+    large_quantity: Optional[int] = Field(default=None, ge=1)
+
+
 class PackIn(BaseModel):
-    items: List[ItemQty] = Field(min_length=1, max_length=50)
+    items: List[PackItemIn] = Field(min_length=1, max_length=50)
+    # Families of this many people or more get large_quantity. None: off.
+    large_family_from: Optional[int] = Field(default=None, ge=2, le=MAX_MEMBERS)
 
     @field_validator("items")
     @classmethod
     def _unique(cls, v):
         return _unique_items(v)
 
+    @model_validator(mode="after")
+    def _large(self):
+        if self.large_family_from is None and any(i.large_quantity for i in self.items):
+            raise ValueError("Say from how many people a family gets the bigger pack.")
+        return self
 
-class ReleaseIn(BaseModel):
-    """POST /distributions/{id}/releases. items: the family pack when left out."""
+
+class ReleaseIn(VerifyChecksIn):
+    """POST /distributions/{id}/releases. items: the family pack when left
+    out (the bigger pack for a big family). identity_checked/lives_in_area:
+    needed with verify_now. client_ref: the app's id for this release; a
+    retry with the same one returns the release already saved."""
     household_id: int
     receiver_type: Literal["Head", "Claimant", "Other"] = "Head"
     claimant_id: Optional[int] = None
@@ -170,6 +254,7 @@ class ReleaseIn(BaseModel):
     photo_file_id: Optional[str] = Field(default=None, max_length=36)
     override_reason: Optional[str] = None
     verify_now: bool = False
+    client_ref: Optional[str] = Field(default=None, pattern=_CLIENT_REF)
 
     @field_validator("items")
     @classmethod
@@ -191,7 +276,7 @@ class ReleaseIn(BaseModel):
     @field_validator("override_reason")
     @classmethod
     def _override(cls, v):
-        return None if v is None else clean_text(v, "Override reason", 3, 300)
+        return None if v is None else clean_text(v, "Reason for giving again", 3, 300)
 
 
 # ---------------------------------------------------------------- phase 3
@@ -268,6 +353,8 @@ class FamilyProofIn(BaseModel):
 class ComplaintIn(FamilyProofIn):
     complaint_type: Literal["Not received", "Wrong quantity", "Claimed by someone else", "Other"]
     note: Optional[str] = Field(default=None, max_length=500)
+    # Which release it is about (RL-2026-000512), when the family picks one.
+    release_no: Optional[str] = Field(default=None, max_length=20)
 
     @field_validator("note")
     @classmethod

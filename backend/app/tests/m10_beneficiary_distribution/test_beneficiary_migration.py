@@ -13,7 +13,7 @@ from tests.shared.test_models_match_migrations import (  # noqa: F401  (fixture 
 M10_TABLES = {"beneficiary_households", "beneficiary_claimants", "beneficiary_report_closures",
               "distributions", "distribution_pack_items", "beneficiary_releases",
               "beneficiary_release_items", "distribution_returns", "distribution_return_items",
-              "beneficiary_complaints"}
+              "beneficiary_complaints", "beneficiary_messages", "rate_limit_hits"}
 BEFORE_M10 = "d8a2c4e6f0b3"
 
 

@@ -94,6 +94,8 @@ def report_rows(db: Session, barangay_id: Optional[int] = None) -> list:
             "families_served": n,
             "returns_pending": pending.get(r.report_id, 0),
             "label": label(n, r.affected_families),
+            "over_affected": (r.affected_families is not None
+                              and homes[r.report_id]["registered"] > r.affected_families),
         })
     return out
 
@@ -151,7 +153,22 @@ def csws_summary(db: Session) -> dict:
         .filter(BeneficiaryComplaint.status == "Open").scalar() or 0,
         "distributions_to_review": db.query(func.count(Distribution.distribution_id))
         .filter(Distribution.status == "Submitted").scalar() or 0,
+        # Waiting too long: open complaints over a week, held leftovers past
+        # their deadline, reports with more families registered than affected.
+        "complaints_overdue": _complaints_overdue(db),
+        "held_leftovers_overdue": _held_overdue(db),
+        "reports_over_affected": sum(1 for r in rows if r["over_affected"]),
     }
+
+
+def _complaints_overdue(db: Session) -> int:
+    from core.m10_beneficiary_distribution.lookup import overdue_count
+    return overdue_count(db)
+
+
+def _held_overdue(db: Session) -> int:
+    from core.m10_beneficiary_distribution.reports import held_overdue
+    return held_overdue(db)
 
 
 def unit_summary(db: Session) -> dict:

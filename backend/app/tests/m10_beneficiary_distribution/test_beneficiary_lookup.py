@@ -15,6 +15,8 @@ Rules under test:
 from core.notifications.notification_model import Notification
 from core.m1_user_management.user_rbac_model import User
 from tests.beneficiary_helpers import (
+    WALK_IN_OK,
+    CHECKS,
     db_session, household_id, make_delivery, make_report, register, release, start, verified,
 )
 from tests.m1_user_management.test_role_flows import ok
@@ -53,7 +55,7 @@ def test_status_with_reference_and_phone(api):
     out = register(client, rid, phone="09171230000", first_name="Lorna", family_name="Tan")
     ref, hid = out["reference_no"], household_id(out["reference_no"])
     assert _status(client, ref, phone="0917 123 0000")["status"] == "Pending"
-    ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"]))
+    ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"], json=CHECKS))
     ok(release(client, t, dist, hid, items=[(1, 5)]), 201)
     voided = ok(release(client, t, dist, hid, items=[(1, 1)], override_reason="Extra"), 201)
     ok(client.post(f"/releases/{voided['release_id']}/void", headers=t["brgy"], json={"reason": "Mistake"}))
@@ -107,7 +109,7 @@ def test_walk_in_looks_up_with_its_pin(api):
     dist = start(client, t, make_delivery(rid))["distribution_id"]
     w = ok(client.post(f"/distributions/{dist}/walk-in", headers=t["brgy"], json={
         "first_name": "Walk", "family_name": "In", "sitio_id": 1, "member_count": 2,
-        "consent": True}), 201)
+        "consent": True, **WALK_IN_OK}), 201)
     ref, pin = w["household"]["reference_no"], w["lookup_pin"]
     assert _status(client, ref, pin=pin)["status"] == "Verified"
     wrong = "000000" if pin != "000000" else "111111"
@@ -229,5 +231,5 @@ def test_csws_lists_and_resolves(api):
 
     s = _status(client, ref, phone="09171230050")
     assert s["complaints"] == [{"reference_no": c["reference_no"], "complaint_type": "Not received",
-                                "status": "Resolved", "created_at": s["complaints"][0]["created_at"],
+                                "release_no": None, "status": "Resolved", "created_at": s["complaints"][0]["created_at"],
                                 "resolution_note": "Rice delivered to the family on Dec 3."}]

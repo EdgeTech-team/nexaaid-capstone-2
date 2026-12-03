@@ -59,7 +59,8 @@ def _served_world(client, t):
     ok(client.post(f"/releases/{vd['release_id']}/void", headers=t["brgy"], json={"reason": "Wrong family"}))
     # A second delivery for report A, same family again: still one family.
     da2 = start(client, t, make_delivery(a, lines=((1, 10, 10),)))["distribution_id"]
-    ok(release(client, t, da2, h1, items=[(1, 2)]), 201)
+    # Same day from another delivery: once a day, so "given again" with a reason.
+    ok(release(client, t, da2, h1, items=[(1, 2)], override_reason="Second delivery came today"), 201)
     dc = start(client, t, make_delivery(c, barangay_id=2), who="brgy2")["distribution_id"]
     hc = verified(client, t, c, who="brgy2", barangay_id=2, sitio_id=3)
     ok(release(client, t, dc, hc, items=[(1, 1)], who="brgy2"), 201)

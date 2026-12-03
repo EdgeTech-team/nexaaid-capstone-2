@@ -63,8 +63,9 @@ def test_family_pack_and_coverage_estimate(api):
 
     out = ok(client.put(f"/distributions/{dist}/pack", headers=t["brgy"],
                         json={"items": [{"item_id": 1, "quantity": 5}, {"item_id": 2, "quantity": 4}]}))
-    assert out["pack"] == [{"item_id": 1, "item_name": "Rice", "unit": "kg", "quantity": 5},
-                           {"item_id": 2, "item_name": "Canned Goods", "unit": "cans", "quantity": 4}]
+    assert out["pack"] == [{"item_id": 1, "item_name": "Rice", "unit": "kg", "quantity": 5, "large_quantity": None},
+                           {"item_id": 2, "item_name": "Canned Goods", "unit": "cans", "quantity": 4,
+                            "large_quantity": None}]
     assert out["families_covered_estimate"] == 12             # min(100 // 5, 50 // 4)
 
     def bad(items, code=422):

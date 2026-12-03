@@ -74,6 +74,13 @@ def api():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+    yield from api_on(engine)
+
+
+def api_on(engine, drop=True):
+    """The seeded app (roles, places, accounts, logins) on [engine]: SQLite
+    here; a throwaway Postgres in the Module 10 lock test. drop=False when
+    the caller drops the whole database itself."""
     Base.metadata.create_all(bind=engine)
     Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
 
@@ -112,9 +119,12 @@ def api():
         assert r.status_code == 200, (key, r.text)
         tokens[key] = {"Authorization": f"Bearer {r.json()['access_token']}"}
 
-    yield client, tokens
-    database.SessionLocal = real_session_local
-    Base.metadata.drop_all(bind=engine)
+    try:
+        yield client, tokens
+    finally:
+        database.SessionLocal = real_session_local
+        if drop:
+            Base.metadata.drop_all(bind=engine)
 
 
 def ok(r, code=200):

@@ -21,6 +21,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     ForeignKey,
     Index,
     Integer,
@@ -53,9 +54,19 @@ class BeneficiaryHousehold(Base):
         ),
         CheckConstraint("member_count >= 1 AND member_count <= 50",
                         name="chk_beneficiary_households_members"),
-        # The family can always look up its status: by phone, or by PIN.
-        CheckConstraint("phone IS NOT NULL OR lookup_pin_hash IS NOT NULL",
+        # The family can always look up its status: by phone, or by PIN
+        # (until the record is anonymised after the retention period).
+        CheckConstraint("phone IS NOT NULL OR lookup_pin_hash IS NOT NULL OR anonymized_at IS NOT NULL",
                         name="chk_beneficiary_households_contact"),
+        # Who needs extra care: counts within the family (DSWD DAFAC).
+        CheckConstraint(
+            "senior_count >= 0 AND pwd_count >= 0 AND pregnant_lactating_count >= 0"
+            " AND child_under5_count >= 0 AND senior_count <= member_count"
+            " AND pwd_count <= member_count AND pregnant_lactating_count <= member_count"
+            " AND child_under5_count <= member_count",
+            name="chk_beneficiary_households_care"),
+        # A walk-in sent twice on a bad connection is saved once.
+        UniqueConstraint("client_ref", name="uq_beneficiary_households_client_ref"),
         CheckConstraint("status <> 'Rejected' OR rejection_reason IS NOT NULL",
                         name="chk_beneficiary_households_reject_reason"),
         # The name duplicate check: same head name in the same report.
@@ -98,6 +109,19 @@ class BeneficiaryHousehold(Base):
     )
     # Set when the retention clean-up deleted the ID photo (RA 10173).
     id_photo_deleted_at = Column(TIMESTAMP(timezone=True), nullable=True)
+    # The ID card number, never stored: HMAC (like the lookup PIN), only to
+    # find the same ID registered twice in one disaster event.
+    id_number_hash = Column(String(128), nullable=True)
+    # A walk-in with no ID photo: why (e.g. "ID lost in the flood").
+    no_id_reason = Column(Text, nullable=True)
+    senior_count = Column(Integer, nullable=False, default=0, server_default="0")
+    pwd_count = Column(Integer, nullable=False, default=0, server_default="0")
+    pregnant_lactating_count = Column(Integer, nullable=False, default=0, server_default="0")
+    child_under5_count = Column(Integer, nullable=False, default=0, server_default="0")
+    # The app's id for a walk-in request (retries are saved once).
+    client_ref = Column(String(36), nullable=True)
+    # Names, phone and PIN removed after the record retention period.
+    anonymized_at = Column(TIMESTAMP(timezone=True), nullable=True)
     consent_at = Column(TIMESTAMP(timezone=True), nullable=False)
 
     status = Column(String(20), nullable=False, server_default="Pending")
@@ -117,6 +141,8 @@ class BeneficiaryHousehold(Base):
                    name="fk_beneficiary_households_possible_duplicate_of"),
         nullable=True,
     )
+    # Why it was flagged: "Same name", "Similar name", "Same ID number" ...
+    duplicate_reason = Column(String(120), nullable=True)
     registered_at_distribution = Column(Boolean, nullable=False, default=False, server_default=false())
     registered_by_user_id = Column(
         Integer,
@@ -165,6 +191,13 @@ class BeneficiaryHousehold(Base):
     @property
     def flagged(self) -> bool:
         return self.possible_duplicate_of_id is not None and self.status != "Rejected"
+
+    @property
+    def needs_extra_care(self) -> bool:
+        """Served first: a senior, PWD, pregnant or lactating mother, or a
+        child under 5 in the family."""
+        return bool((self.senior_count or 0) + (self.pwd_count or 0)
+                    + (self.pregnant_lactating_count or 0) + (self.child_under5_count or 0))
 
 
 class BeneficiaryClaimant(Base):
@@ -241,6 +274,8 @@ class Distribution(Base):
             "leftover_action IS NULL OR leftover_action IN ('Held for next round', 'Return to CSWS')",
             name="chk_distributions_leftover_action",
         ),
+        CheckConstraint("large_family_from IS NULL OR (large_family_from >= 2 AND large_family_from <= 50)",
+                        name="chk_distributions_large_family"),
     )
 
     distribution_id = Column(Integer, primary_key=True)
@@ -289,6 +324,12 @@ class Distribution(Base):
         nullable=True,
     )
     review_note = Column(Text, nullable=True)
+    # Families with at least this many members get the bigger pack
+    # (DistributionPackItem.large_quantity). NULL: one pack for everyone.
+    large_family_from = Column(Integer, nullable=True)
+    # Leftovers "Held for next round" must be handed out (resume) or sent
+    # back by then; set when CSWS accepts the report.
+    hold_until = Column(TIMESTAMP(timezone=True), nullable=True)
 
     pack_items = relationship(
         "DistributionPackItem", back_populates="distribution", cascade="all, delete-orphan",
@@ -304,6 +345,8 @@ class DistributionPackItem(Base):
     __table_args__ = (
         UniqueConstraint("distribution_id", "item_id", name="uq_distribution_pack_items_item"),
         CheckConstraint("quantity > 0", name="chk_distribution_pack_items_quantity"),
+        CheckConstraint("large_quantity IS NULL OR large_quantity > 0",
+                        name="chk_distribution_pack_items_large"),
     )
 
     pack_item_id = Column(Integer, primary_key=True)
@@ -319,6 +362,8 @@ class DistributionPackItem(Base):
         nullable=False,
     )
     quantity = Column(Integer, nullable=False)
+    # For families of Distribution.large_family_from or more (NULL: same).
+    large_quantity = Column(Integer, nullable=True)
 
     distribution = relationship("Distribution", back_populates="pack_items")
 
@@ -326,18 +371,23 @@ class DistributionPackItem(Base):
 class BeneficiaryRelease(Base):
     """Goods handed to one household from one distribution.
 
-    Once per household per distribution: the partial unique index
-    uq_beneficiary_releases_once covers releases that are neither voided nor
-    overrides, so a second release needs the rep's override reason, and a
-    voided release frees the household again. Rows are never deleted; a
-    void keeps who, when and why. RL-2026-000512 is worked out from the id."""
+    Once per household per day (Philippine calendar day, every delivery
+    counted): the partial unique index uq_beneficiary_releases_daily covers
+    releases that are neither cancelled (voided) nor "given again"
+    (is_override), so a second release that day needs the rep's reason, and
+    a cancelled release frees the household again. Rows are never deleted; a
+    cancellation keeps who, when and why. RL-2026-000512 is worked out from
+    the id."""
     __tablename__ = "beneficiary_releases"
     __table_args__ = (
         Index(
-            "uq_beneficiary_releases_once", "distribution_id", "household_id", unique=True,
+            "uq_beneficiary_releases_daily", "household_id", "release_day", unique=True,
             postgresql_where=text("voided_at IS NULL AND is_override = false"),
             sqlite_where=text("voided_at IS NULL AND is_override = 0"),
         ),
+        UniqueConstraint("client_ref", name="uq_beneficiary_releases_client_ref"),
+        CheckConstraint("signature_file_id IS NOT NULL OR proof_deleted_at IS NOT NULL",
+                        name="chk_beneficiary_releases_signature"),
         Index("ix_beneficiary_releases_household_id", "household_id"),
         CheckConstraint("receiver_type IN ('Head', 'Claimant', 'Other')",
                         name="chk_beneficiary_releases_receiver_type"),
@@ -374,10 +424,11 @@ class BeneficiaryRelease(Base):
     # Copied at release time, so the record never changes later.
     receiver_name = Column(String(100), nullable=False)
     receiver_relationship = Column(String(50), nullable=True)
+    # NULL only after the record retention period deleted it (proof_deleted_at).
     signature_file_id = Column(
         String(36),
         ForeignKey("uploads.file_id", ondelete="RESTRICT", name="fk_beneficiary_releases_signature"),
-        nullable=False,
+        nullable=True,
     )
     photo_file_id = Column(
         String(36),
@@ -392,6 +443,15 @@ class BeneficiaryRelease(Base):
         nullable=False,
     )
     released_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    # The Philippine calendar day of released_at: the once-a-day rule.
+    # Always set by the app. The database also defaults it to today's
+    # Philippine date (migration d5f7a9c1e3b6) for servers on older code.
+    release_day = Column(Date, nullable=False)
+    # The app's id for this release request: a retry on a bad connection
+    # gets the same release back instead of a second one.
+    client_ref = Column(String(36), nullable=True)
+    # Signature and photo deleted after the record retention period.
+    proof_deleted_at = Column(TIMESTAMP(timezone=True), nullable=True)
     voided_at = Column(TIMESTAMP(timezone=True), nullable=True)
     voided_by_user_id = Column(
         Integer,
@@ -552,6 +612,13 @@ class BeneficiaryComplaint(Base):
     )
     complaint_type = Column(String(30), nullable=False)
     note = Column(Text, nullable=True)
+    # The release the family is complaining about, when they picked one.
+    release_id = Column(
+        Integer,
+        ForeignKey("beneficiary_releases.release_id", ondelete="SET NULL",
+                   name="fk_beneficiary_complaints_release_id"),
+        nullable=True,
+    )
     status = Column(String(20), nullable=False, server_default="Open")
     resolution_note = Column(Text, nullable=True)
     resolved_at = Column(TIMESTAMP(timezone=True), nullable=True)
@@ -569,3 +636,39 @@ class BeneficiaryComplaint(Base):
         if self.complaint_id is None or self.created_at is None:
             return None
         return f"CP-{self.created_at.year}-{self.complaint_id:06d}"
+
+
+# ---------------------------------------------------------------------------
+# Safeguards (migration d5f7a9c1e3b6): messages to the family's phone
+# ---------------------------------------------------------------------------
+MESSAGE_STATUSES = ("Pending", "Sent", "Failed", "Skipped")
+
+
+class BeneficiaryMessage(Base):
+    """A text message to the family's registered phone: registered,
+    verified, not accepted, goods received, a release cancelled, an answer
+    to their complaint. The phone is read from the household when sending
+    (never copied here). Skipped when there is no phone or SMS is not set
+    up; Failed ones are retried by the retention job (3 tries)."""
+    __tablename__ = "beneficiary_messages"
+    __table_args__ = (
+        CheckConstraint("status IN ('Pending', 'Sent', 'Failed', 'Skipped')",
+                        name="chk_beneficiary_messages_status"),
+        Index("ix_beneficiary_messages_status", "status"),
+        Index("ix_beneficiary_messages_household_id", "household_id"),
+    )
+
+    message_id = Column(Integer, primary_key=True)
+    household_id = Column(
+        Integer,
+        ForeignKey("beneficiary_households.household_id", ondelete="CASCADE",
+                   name="fk_beneficiary_messages_household_id"),
+        nullable=False,
+    )
+    kind = Column(String(30), nullable=False)
+    body = Column(Text, nullable=False)
+    status = Column(String(10), nullable=False, server_default="Pending")
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    last_error = Column(String(200), nullable=True)
+    created_at = Column(TIMESTAMP(timezone=True), nullable=False, server_default=func.now())
+    sent_at = Column(TIMESTAMP(timezone=True), nullable=True)

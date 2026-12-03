@@ -77,7 +77,7 @@ def upload_file(
         # F-14: uploads made before login (registration) are cleaned up once
         # they can no longer be claimed, and refused while too many wait.
         purge_unclaimed(db)
-        run_retention_jobs(db)  # Module 10: ID photos past their retention period
+        run_retention_jobs(db, in_request=True)  # quick ones only: e.g. Module 10 ID photos past retention
         db.commit()  # keep the clean-up even if this upload is refused below
         if unclaimed_bytes(db) + len(data) > MAX_UNCLAIMED_BYTES:
             raise HTTPException(

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from core.m10_beneficiary_distribution.models import BeneficiaryHousehold
 from core.shared.audit_log_model import AuditLog
 from tests.beneficiary_helpers import (
+    CHECKS,
     add_sitios, db_session, household_id, make_report, register,
 )
 from tests.m1_user_management.test_role_flows import ok
@@ -80,7 +81,7 @@ def test_csws_sees_all_admin_reads_only_others_get_nothing(api):
     b = _hid(client, make_report(barangay_id=2), barangay_id=2, sitio_id=3)
     assert {r["household_id"] for r in ok(client.get("/beneficiaries", headers=t["csws"]))} == {a, b}
     assert {r["household_id"] for r in ok(client.get("/beneficiaries", headers=t["admin"]))} == {a, b}
-    assert client.post(f"/beneficiaries/{a}/verify", headers=t["admin"]).status_code == 403
+    assert client.post(f"/beneficiaries/{a}/verify", headers=t["admin"], json=CHECKS).status_code == 403
     for who in ("donor", "cmo", "drrmo"):
         assert client.get("/beneficiaries", headers=t[who]).status_code == 403
     assert client.get("/beneficiaries").status_code == 401
@@ -102,7 +103,7 @@ def test_filters_and_paging(api):
     b = _hid(client, rid, first_name="Ben", family_name="Reyes", sitio_id=2)
     c = _hid(client, rid, first_name="ana", family_name="SANTOS")          # flagged
     d = _hid(client, rid_b, first_name="Dan", family_name="Cruz")
-    ok(client.post(f"/beneficiaries/{b}/verify", headers=t["brgy"]))
+    ok(client.post(f"/beneficiaries/{b}/verify", headers=t["brgy"], json=CHECKS))
 
     def ids(**params):
         return [r["household_id"] for r in ok(client.get("/beneficiaries", headers=t["brgy"],
@@ -140,16 +141,16 @@ def test_verify_and_reject_and_reopen(api):
     client, t = api
     rid = make_report()
     hid = _hid(client, rid)
-    v = ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"]))
+    v = ok(client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"], json=CHECKS))
     assert v["status"] == "Verified" and v["verified_at"]
-    assert client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"]).status_code == 409
+    assert client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"], json=CHECKS).status_code == 409
 
     assert client.post(f"/beneficiaries/{hid}/reject", headers=t["brgy"],
                        json={"reason": " "}).status_code == 422
     rej = ok(client.post(f"/beneficiaries/{hid}/reject", headers=t["brgy"],
                          json={"reason": "Not a resident of the barangay"}))
     assert rej["status"] == "Rejected" and rej["rejection_reason"] == "Not a resident of the barangay"
-    assert client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"]).status_code == 409
+    assert client.post(f"/beneficiaries/{hid}/verify", headers=t["brgy"], json=CHECKS).status_code == 409
     assert client.post(f"/beneficiaries/{hid}/reject", headers=t["brgy"],
                        json={"reason": "Again"}).status_code == 409
 
@@ -175,11 +176,11 @@ def test_flagged_household_cannot_be_verified_until_resolved(api):
     rid = make_report()
     _hid(client, rid)
     dup = _hid(client, rid)
-    r = client.post(f"/beneficiaries/{dup}/verify", headers=t["brgy"])
+    r = client.post(f"/beneficiaries/{dup}/verify", headers=t["brgy"], json=CHECKS)
     assert r.status_code == 409 and "duplicate" in r.json()["detail"].lower()
     cleared = ok(client.post(f"/beneficiaries/{dup}/not-duplicate", headers=t["brgy"]))
     assert cleared["flagged"] is False and cleared["possible_duplicate_of"] is None
-    ok(client.post(f"/beneficiaries/{dup}/verify", headers=t["brgy"]))
+    ok(client.post(f"/beneficiaries/{dup}/verify", headers=t["brgy"], json=CHECKS))
     assert client.post(f"/beneficiaries/{dup}/not-duplicate", headers=t["brgy"]).status_code == 409
 
 
@@ -240,11 +241,12 @@ def test_counts(api):
     client, t = api
     rid = make_report(affected_families=12)
     a, b, _ = _hid(client, rid), _hid(client, rid, first_name="Bea"), _hid(client, rid, first_name="Cy")
-    ok(client.post(f"/beneficiaries/{a}/verify", headers=t["brgy"]))
+    ok(client.post(f"/beneficiaries/{a}/verify", headers=t["brgy"], json=CHECKS))
     ok(client.post(f"/beneficiaries/{b}/reject", headers=t["brgy"], json={"reason": "Moved"}))
     c = ok(client.get("/beneficiaries/counts", headers=t["brgy"], params={"report_id": rid}))
     assert c == {"report_id": rid, "registered": 2, "pending": 1, "verified": 1, "rejected": 1,
-                 "flagged": 0, "affected_families": 12, "list_closed": False, "closed_at": None}
+                 "flagged": 0, "affected_families": 12, "over_affected": False,
+                 "list_closed": False, "closed_at": None}
     empty = make_report(affected_families=None)
     assert ok(client.get("/beneficiaries/counts", headers=t["brgy"],
                          params={"report_id": empty}))["affected_families"] is None

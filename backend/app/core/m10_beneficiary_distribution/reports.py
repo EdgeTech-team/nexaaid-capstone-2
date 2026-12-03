@@ -5,10 +5,20 @@ Status flow
 Ongoing --submit--> Submitted --review--> Accepted
                         ^          \\----> Needs clarification --submit--^
 Accepted + "Held for next round" + stock left --resume--> Ongoing
+                                           \--return-leftovers--> Return to CSWS
 
-Releases, voids, the family pack and walk-ins only while Ongoing. Needs
-clarification changes only the remarks, the leftover choice and the proof
-photo (phase 2 review, item 4).
+Releases, cancellations (voids), the family pack and walk-ins only while
+Ongoing. Needs clarification changes only the remarks, the leftover choice
+and the proof photo (phase 2 review, item 4).
+
+Hold deadline: when CSWS accepts a report whose leftovers are held, they
+must be handed out (resume) or sent back within BENEFICIARY_HOLD_DAYS
+(default 14) days (hold_until). After that the barangay can only send them
+back; CSWS sees overdue holds on its dashboard.
+
+What CSWS checks in the review (report "warnings", plain sentences): many
+walk-ins, walk-ins without an ID photo, many cancelled releases, goods
+given again, more families registered than affected.
 
 Leftovers
 ---------
@@ -22,13 +32,15 @@ Return to CSWS       a Pending return holds the per-item balance (it leaves
                      acceptance cancels the pending return. Until confirmed,
                      everything shows "Return pending".
 """
+import os
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import HTTPException
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from core.m4_donation_management.donation_expiry import now_utc
+from core.m4_donation_management.donation_expiry import now_utc, utc
 from core.m5_inventory.inventory import add_to_stock
 from core.m10_beneficiary_distribution import distributions as dist
 from core.m10_beneficiary_distribution import households as hh
@@ -42,6 +54,16 @@ from core.shared.upload_model import Upload, UploadBlob
 from core.shared.uploads import LABEL, PURPOSES, sniff
 
 RETURN_ENTITY = "distribution_returns"
+WALK_IN_SHARE = 0.25            # warn when more than a quarter of families were walk-ins
+CANCEL_SHARE = 0.10             # warn when more than 1 in 10 releases were cancelled
+
+
+def hold_days() -> int:
+    try:
+        value = int(os.getenv("BENEFICIARY_HOLD_DAYS", 14))
+    except ValueError:
+        return 14
+    return value if value > 0 else 14
 RETURN_LABELS = {"Pending": "Return pending", "Confirmed": "Returned", "Cancelled": "Return cancelled"}
 
 
@@ -182,9 +204,31 @@ def report(db: Session, d: Distribution) -> dict:
                          BeneficiaryHousehold.household_id).all())
     not_served = [h for h in waiting if h.household_id not in served]
     sitio_rows = {v["household_id"]: v for v in hh.views(db, not_served)}
-    walk_ins = (db.query(func.count(BeneficiaryHousehold.household_id))
-                .filter(BeneficiaryHousehold.registered_distribution_id == d.distribution_id).scalar() or 0)
+    walk_in_rows = (db.query(BeneficiaryHousehold)
+                    .filter(BeneficiaryHousehold.registered_distribution_id == d.distribution_id)
+                    .order_by(BeneficiaryHousehold.household_id).all())
+    walk_ins = len(walk_in_rows)
+    walk_in_views = {v["household_id"]: v for v in hh.views(db, walk_in_rows)}
+    not_served.sort(key=lambda h: not h.needs_extra_care)       # extra care first
+    served_rows = (db.query(BeneficiaryHousehold)
+                   .filter(BeneficiaryHousehold.household_id.in_(served or {-1})).all())
     people = dist._people(db, [d.submitted_by_user_id, d.reviewed_by_user_id])
+    no_id = sum(1 for h in walk_in_rows if h.id_photo_file_id is None and h.id_photo_deleted_at is None)
+    warnings = []
+    if walk_ins >= 4 and walk_ins > WALK_IN_SHARE * max(len(served), 1):
+        warnings.append(f"{walk_ins} of {len(served)} families served were registered on the spot "
+                        "(walk-ins). Check the list below.")
+    if no_id:
+        warnings.append(f"{no_id} walk-in{'s' if no_id != 1 else ''} had no ID photo.")
+    if len(voided) >= 3 and len(voided) > CANCEL_SHARE * max(len(live), 1):
+        warnings.append(f"{len(voided)} of {len(live)} releases were cancelled.")
+    given_again = sum(1 for r in kept if r.is_override)
+    if given_again:
+        warnings.append(f"{given_again} famil{'ies' if given_again != 1 else 'y'} got goods a second "
+                        "time the same day (with a reason).")
+    if base["affected_families"] is not None and base["registered"] > base["affected_families"]:
+        warnings.append(f"{base['registered']} families are registered but the report says "
+                        f"{base['affected_families']} were affected.")
     return {
         **{k: base[k] for k in ("distribution_id", "delivery_id", "report_id", "report_label",
                                 "barangay_id", "barangay_name", "status", "started_at",
@@ -192,6 +236,14 @@ def report(db: Session, d: Distribution) -> dict:
         "items": base["stock"],
         "leftover_total": sum(max(s["balance"], 0) for s in base["stock"]),
         "walk_ins": walk_ins,
+        "walk_in_list": [{"household_id": h.household_id, "reference_no": h.reference_no,
+                          "first_name": h.first_name, "family_name": h.family_name,
+                          "sitio_name": walk_in_views[h.household_id]["sitio_name"],
+                          "has_id_photo": h.id_photo_file_id is not None,
+                          "no_id_reason": h.no_id_reason, "status": h.status}
+                         for h in walk_in_rows],
+        "extra_care_served": sum(1 for h in served_rows if h.needs_extra_care),
+        "warnings": warnings,
         "proxies": sum(1 for r in kept if r.receiver_type != "Head"),
         "overrides": [{"release_no": r.release_no, "household_reference_no": refs.get(r.household_id),
                        "reason": r.override_reason, "released_at": r.released_at}
@@ -201,10 +253,12 @@ def report(db: Session, d: Distribution) -> dict:
                    "reason": r.void_reason, "voided_at": r.voided_at} for r in voided],
         "not_served": [{"household_id": h.household_id, "reference_no": h.reference_no,
                         "first_name": h.first_name, "family_name": h.family_name,
-                        "sitio_name": sitio_rows[h.household_id]["sitio_name"]} for h in not_served],
+                        "sitio_name": sitio_rows[h.household_id]["sitio_name"],
+                        "needs_extra_care": h.needs_extra_care} for h in not_served],
         "remarks": d.remarks,
         "has_proof_photo": d.proof_photo_file_id is not None,
         "leftover_action": d.leftover_action,
+        "hold_until": d.hold_until,
         "submitted_at": d.submitted_at,
         "submitted_by": people.get(d.submitted_by_user_id),
         "reviewed_at": d.reviewed_at,
@@ -270,6 +324,8 @@ def review(db: Session, user, d: Distribution, p) -> None:
     d.review_note = p.note
     d.reviewed_at = now_utc()
     d.reviewed_by_user_id = user.user_id
+    if d.status == "Accepted" and d.leftover_action == "Held for next round":
+        d.hold_until = now_utc() + timedelta(days=hold_days())
     db.flush()
     log_action(db, user, "REVIEW DISTRIBUTION", dist.DIST_ENTITY, d.distribution_id,
                old={"status": "Submitted"}, new={"status": d.status, "note": p.note})
@@ -284,10 +340,44 @@ def resume(db: Session, user, d: Distribution) -> None:
         )
     if sum(q for q in dist.balance(db, d).values() if q > 0) == 0:
         raise HTTPException(status_code=409, detail="Nothing is left to hand out.")
+    if d.hold_until is not None and utc(d.hold_until) < now_utc():
+        raise HTTPException(
+            status_code=409,
+            detail=(f"The leftovers could be held until {utc(d.hold_until).astimezone(dist.PH_TIME):%b %d, %Y}. "
+                    "Send them back to CSWS now."))
     d.status = "Ongoing"
     d.leftover_action = None
+    d.hold_until = None
     db.flush()
     log_action(db, user, "RESUME DISTRIBUTION", dist.DIST_ENTITY, d.distribution_id,
                old={"status": "Accepted", "leftover_action": "Held for next round"},
                new={"status": "Ongoing"})
     notices.distribution_resumed(db, d)
+
+
+def return_leftovers(db: Session, user, d: Distribution) -> None:
+    """Accepted with leftovers held: send them back to CSWS instead (any
+    time, and the only choice once the hold deadline passed)."""
+    if d.status != "Accepted" or d.leftover_action != "Held for next round":
+        raise HTTPException(status_code=409,
+                            detail="Only accepted leftovers that are held can be sent back here.")
+    left = _leftover(db, d, None)
+    if not left:
+        raise HTTPException(status_code=409, detail="Nothing is left to send back.")
+    d.leftover_action = "Return to CSWS"
+    d.hold_until = None
+    _set_return(db, user, d, left, None)
+    db.flush()
+    log_action(db, user, "RETURN HELD LEFTOVERS", dist.DIST_ENTITY, d.distribution_id,
+               old={"leftover_action": "Held for next round"},
+               new={"leftover_action": "Return to CSWS", "items": {str(i): q for i, q in left.items()}})
+    notices.leftovers_sent_back(db, d)
+
+
+def held_overdue(db: Session) -> int:
+    """Accepted distributions whose held leftovers are past their deadline."""
+    return (db.query(func.count(Distribution.distribution_id))
+            .filter(Distribution.status == "Accepted",
+                    Distribution.leftover_action == "Held for next round",
+                    Distribution.hold_until.isnot(None),
+                    Distribution.hold_until < now_utc()).scalar() or 0)

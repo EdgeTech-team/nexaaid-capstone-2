@@ -17,20 +17,28 @@ sack at the same moment run one after the other; the second sees the first
 one's release and is refused. Lock order everywhere: distribution, then
 household.
 
-Once per household per delivery
--------------------------------
-A household that already has a release (not voided) in this distribution
-gets 409 with who received it, when, and who recorded it. The rep may
-release again with an override reason (is_override). The partial unique
-index uq_beneficiary_releases_once backs this up in the database.
+Once per family per day
+-----------------------
+A family that already received goods today (Philippine calendar day, UTC+8,
+from ANY delivery) gets 409 with who received them, when, and who recorded
+it. The rep may "give again" with a written reason (is_override) and a
+photo. The partial unique index uq_beneficiary_releases_daily (household,
+release_day) backs this up in the database.
 
-Void: the same calendar day in the Philippines (UTC+8, no daylight saving),
-reason required, while the distribution is Ongoing. The row stays; the
-quantities count as available again because voided releases are left out
-of "released".
+Cancel a release (the code says "void"): the same calendar day, reason
+required, while the distribution is Ongoing. The row stays; the quantities
+count as available again because cancelled releases are left out of
+"released". The family gets a text message about it.
+
+Proof: the receiver signs; a photo is also required when someone other
+than the head or a listed claimant receives, and when goods are given
+again. Every release texts the family (messages.py).
+
+Retries: a release carries the app's client_ref; sending it again (bad
+connection) returns the release already saved instead of a second one.
 """
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Optional
 
@@ -47,6 +55,7 @@ from core.m4_donation_management.donation_expiry import now_utc, utc
 from core.m8_delivery_tracking.delivery_model import Delivery
 from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import households as hh
+from core.m10_beneficiary_distribution import messages
 from core.m10_beneficiary_distribution.models import (
     BeneficiaryClaimant, BeneficiaryHousehold, BeneficiaryRelease, BeneficiaryReleaseItem,
     Distribution, DistributionPackItem, DistributionReturn, DistributionReturnItem,
@@ -58,6 +67,15 @@ from core.shared.upload_model import Upload, UploadBlob
 from core.shared.uploads import LABEL, PURPOSES, sniff
 
 PH_TIME = timezone(timedelta(hours=8))
+
+
+def ph_today() -> date:
+    """Today in the Philippines: the day of the once-a-day rule."""
+    return datetime.now(PH_TIME).date()
+
+
+def ph_day(moment: datetime) -> date:
+    return utc(moment).astimezone(PH_TIME).date()
 RELEASE_ENTITY = "beneficiary_releases"
 DIST_ENTITY = "distributions"
 NOT_FOUND = "Distribution not found"
@@ -135,49 +153,106 @@ def families_served(db: Session, distribution_id: int) -> int:
 
 
 def view(db: Session, d: Distribution) -> dict:
-    got = received(db, d.delivery)
-    out = released(db, d.distribution_id)
-    back = returned(db, d.distribution_id)
-    items = _items(db, set(got) | {p.item_id for p in d.pack_items})
-    stock = [{
-        "item_id": i,
-        "item_name": items[i].item_name if i in items else f"Item #{i}",
-        "unit": items[i].unit_of_measure if i in items else None,
-        "received": got[i],
-        "released": out.get(i, 0),
-        "returned": back.get(i, 0),
-        "balance": got[i] - out.get(i, 0) - back.get(i, 0),
-    } for i in sorted(got)]
-    balance = {s["item_id"]: s["balance"] for s in stock}
-    pack = [{"item_id": p.item_id,
-             "item_name": items[p.item_id].item_name if p.item_id in items else None,
-             "unit": items[p.item_id].unit_of_measure if p.item_id in items else None,
-             "quantity": p.quantity} for p in d.pack_items]
-    estimate = (min(max(balance.get(p["item_id"], 0), 0) // p["quantity"] for p in pack)
-                if pack else None)
-    report = db.get(DisasterReport, d.report_id)
-    tally = dict(db.query(BeneficiaryHousehold.status, func.count())
-                 .filter(BeneficiaryHousehold.report_id == d.report_id,
-                         BeneficiaryHousehold.barangay_id == d.barangay_id)
-                 .group_by(BeneficiaryHousehold.status).all())
-    brgy = db.get(Barangay, d.barangay_id)
-    return {
-        "distribution_id": d.distribution_id,
-        "delivery_id": d.delivery_id,
-        "report_id": d.report_id,
-        "report_label": report_labels(db, [d.report_id]).get(d.report_id),
-        "barangay_id": d.barangay_id,
-        "barangay_name": brgy.barangay_name if brgy else None,
-        "status": d.status,
-        "started_at": d.started_at,
-        "stock": stock,
-        "pack": pack,
-        "families_covered_estimate": estimate,
-        "families_served": families_served(db, d.distribution_id),
-        "registered": tally.get("Pending", 0) + tally.get("Verified", 0),
-        "verified": tally.get("Verified", 0),
-        "affected_families": report.affected_families if report else None,
-    }
+    return views(db, [d])[0]
+
+
+def views(db: Session, rows) -> list:
+    """Each distribution with its stock, pack and counts, in a fixed number
+    of queries for the whole page (not several per row)."""
+    from core.m8_delivery_tracking.delivery_model import DeliveryItem, ReceiptItem
+    rows = list(rows)
+    if not rows:
+        return []
+    dist_ids = [d.distribution_id for d in rows]
+    got = defaultdict(lambda: defaultdict(int))                # delivery_id -> item -> counted
+    for delivery_id, item_id, sent, counted in (
+            db.query(DeliveryItem.delivery_id, DeliveryItem.item_id, DeliveryItem.quantity,
+                     ReceiptItem.received_quantity)
+            .outerjoin(ReceiptItem, ReceiptItem.delivery_item_id == DeliveryItem.delivery_item_id)
+            .filter(DeliveryItem.delivery_id.in_({d.delivery_id for d in rows}))):
+        got[delivery_id][item_id] += counted if counted is not None else sent
+    out_q = defaultdict(dict)
+    for did, item_id, q in (
+            db.query(BeneficiaryRelease.distribution_id, BeneficiaryReleaseItem.item_id,
+                     func.sum(BeneficiaryReleaseItem.quantity))
+            .join(BeneficiaryRelease, BeneficiaryRelease.release_id == BeneficiaryReleaseItem.release_id)
+            .filter(BeneficiaryRelease.distribution_id.in_(dist_ids), BeneficiaryRelease.voided_at.is_(None))
+            .group_by(BeneficiaryRelease.distribution_id, BeneficiaryReleaseItem.item_id)):
+        out_q[did][item_id] = int(q or 0)
+    back_q = defaultdict(dict)
+    for did, item_id, q in (
+            db.query(DistributionReturn.distribution_id, DistributionReturnItem.item_id,
+                     func.sum(DistributionReturnItem.expected_quantity))
+            .join(DistributionReturn, DistributionReturn.return_id == DistributionReturnItem.return_id)
+            .filter(DistributionReturn.distribution_id.in_(dist_ids), DistributionReturn.status != "Cancelled")
+            .group_by(DistributionReturn.distribution_id, DistributionReturnItem.item_id)):
+        back_q[did][item_id] = int(q or 0)
+    served = dict(db.query(BeneficiaryRelease.distribution_id,
+                           func.count(func.distinct(BeneficiaryRelease.household_id)))
+                  .filter(BeneficiaryRelease.distribution_id.in_(dist_ids),
+                          BeneficiaryRelease.voided_at.is_(None))
+                  .group_by(BeneficiaryRelease.distribution_id).all())
+    tally = defaultdict(dict)
+    for rid, bid, st, n in (db.query(BeneficiaryHousehold.report_id, BeneficiaryHousehold.barangay_id,
+                                     BeneficiaryHousehold.status, func.count())
+                            .filter(BeneficiaryHousehold.report_id.in_({d.report_id for d in rows}))
+                            .group_by(BeneficiaryHousehold.report_id, BeneficiaryHousehold.barangay_id,
+                                      BeneficiaryHousehold.status)):
+        tally[(rid, bid)][st] = n
+    pack_rows = defaultdict(list)
+    for p in db.query(DistributionPackItem).filter(DistributionPackItem.distribution_id.in_(dist_ids))             .order_by(DistributionPackItem.item_id):
+        pack_rows[p.distribution_id].append(p)
+    item_ids = {i for d in rows for i in got[d.delivery_id]} | {p.item_id for ps in pack_rows.values() for p in ps}
+    items = _items(db, item_ids)
+    labels = report_labels(db, {d.report_id for d in rows})
+    reports = {r.report_id: r for r in db.query(DisasterReport)
+               .filter(DisasterReport.report_id.in_({d.report_id for d in rows}))}
+    brgys = {b.barangay_id: b.barangay_name for b in db.query(Barangay)
+             .filter(Barangay.barangay_id.in_({d.barangay_id for d in rows}))}
+
+    result = []
+    for d in rows:
+        received_here, out, back = got[d.delivery_id], out_q[d.distribution_id], back_q[d.distribution_id]
+        stock = [{
+            "item_id": i,
+            "item_name": items[i].item_name if i in items else f"Item #{i}",
+            "unit": items[i].unit_of_measure if i in items else None,
+            "received": received_here[i],
+            "released": out.get(i, 0),
+            "returned": back.get(i, 0),
+            "balance": received_here[i] - out.get(i, 0) - back.get(i, 0),
+        } for i in sorted(received_here)]
+        balance = {x["item_id"]: x["balance"] for x in stock}
+        pack = [{"item_id": p.item_id,
+                 "item_name": items[p.item_id].item_name if p.item_id in items else None,
+                 "unit": items[p.item_id].unit_of_measure if p.item_id in items else None,
+                 "quantity": p.quantity,
+                 "large_quantity": p.large_quantity} for p in pack_rows[d.distribution_id]]
+        estimate = (min(max(balance.get(p["item_id"], 0), 0) // p["quantity"] for p in pack)
+                    if pack else None)
+        t = tally[(d.report_id, d.barangay_id)]
+        report = reports.get(d.report_id)
+        result.append({
+            "distribution_id": d.distribution_id,
+            "delivery_id": d.delivery_id,
+            "report_id": d.report_id,
+            "report_label": labels.get(d.report_id),
+            "barangay_id": d.barangay_id,
+            "barangay_name": brgys.get(d.barangay_id),
+            "status": d.status,
+            "started_at": d.started_at,
+            "stock": stock,
+            "pack": pack,
+            "large_family_from": d.large_family_from,
+            "families_covered_estimate": estimate,
+            "families_served": int(served.get(d.distribution_id, 0)),
+            "registered": t.get("Pending", 0) + t.get("Verified", 0),
+            "verified": t.get("Verified", 0),
+            "affected_families": report.affected_families if report else None,
+            "leftover_action": d.leftover_action,
+            "hold_until": d.hold_until,
+        })
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +287,9 @@ def start(db: Session, user, delivery_id: int) -> Distribution:
     return d
 
 
-def set_pack(db: Session, user, d: Distribution, lines) -> None:
+def set_pack(db: Session, user, d: Distribution, lines, large_family_from=None) -> None:
+    """The standard family pack, and optionally a bigger one for families
+    of [large_family_from] people or more (large_quantity per item)."""
     _ongoing(d, "the family pack can change")
     stock = received(db, d.delivery)
     for line in lines:
@@ -220,10 +297,23 @@ def set_pack(db: Session, user, d: Distribution, lines) -> None:
             raise HTTPException(status_code=422, detail="The family pack can only use items of this delivery.")
     d.pack_items.clear()
     db.flush()
-    d.pack_items.extend(DistributionPackItem(item_id=l.item_id, quantity=l.quantity) for l in lines)
+    d.pack_items.extend(DistributionPackItem(item_id=l.item_id, quantity=l.quantity,
+                                             large_quantity=getattr(l, "large_quantity", None))
+                        for l in lines)
+    d.large_family_from = large_family_from
     db.flush()
     log_action(db, user, "SET FAMILY PACK", DIST_ENTITY, d.distribution_id,
-               new={"items": {str(l.item_id): l.quantity for l in lines}})
+               new={"items": {str(l.item_id): l.quantity for l in lines},
+                    "large_family_from": large_family_from,
+                    "large": {str(l.item_id): getattr(l, "large_quantity", None) for l in lines}})
+
+
+def pack_for(d: Distribution, h: BeneficiaryHousehold) -> list:
+    """The pack this family gets: the bigger one for a big family."""
+    big = d.large_family_from is not None and h.member_count >= d.large_family_from
+    return [SimpleNamespace(item_id=x.item_id,
+                            quantity=(x.large_quantity if big and x.large_quantity else x.quantity))
+            for x in d.pack_items]
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +346,7 @@ def release_views(db: Session, rows) -> list:
                        "unit": items[it.item_id].unit_of_measure if it.item_id in items else None,
                        "quantity": it.quantity} for it in r.items],
             "has_photo": r.photo_file_id is not None,
+            "has_signature": r.signature_file_id is not None,
             "is_override": bool(r.is_override),
             "override_reason": r.override_reason,
             "released_at": r.released_at,
@@ -267,17 +358,19 @@ def release_views(db: Session, rows) -> list:
     return out
 
 
-def current_release(db: Session, distribution_id: int, household_id: int) -> Optional[BeneficiaryRelease]:
-    """The household's first release in this distribution that is not voided."""
+def current_release(db: Session, household_id: int, day: Optional[date] = None) -> Optional[BeneficiaryRelease]:
+    """The household's first release of [day] (today) that is not cancelled,
+    from any delivery."""
     return (db.query(BeneficiaryRelease)
-            .filter(BeneficiaryRelease.distribution_id == distribution_id,
-                    BeneficiaryRelease.household_id == household_id,
+            .filter(BeneficiaryRelease.household_id == household_id,
+                    BeneficiaryRelease.release_day == (day or ph_today()),
                     BeneficiaryRelease.voided_at.is_(None))
             .order_by(BeneficiaryRelease.release_id).first())
 
 
 def already_received(db: Session, r: BeneficiaryRelease) -> dict:
     return {"release_id": r.release_id, "release_no": r.release_no, "released_at": r.released_at,
+            "distribution_id": r.distribution_id,
             "receiver_name": r.receiver_name,
             "released_by": _people(db, [r.released_by_user_id]).get(r.released_by_user_id)}
 
@@ -292,7 +385,9 @@ def block_reason(db: Session, h: BeneficiaryHousehold) -> Optional[str]:
         return (f"This household may be a duplicate of {ref}. Merge it, or mark it "
                 "Not a duplicate, first.")
     if h.status == "Pending":
-        return "This household is Pending. Verify it first (you may verify it now)."
+        return "This family is not checked yet. Check (verify) it first; you may do it now."
+    if h.anonymized_at is not None:
+        return "This record was anonymised after the retention period."
     return None
 
 
@@ -333,9 +428,29 @@ def _amount(qty: int, unit: Optional[str]) -> str:
     return f"{qty} {unit}".strip() if unit else str(qty)
 
 
-def record_release(db: Session, user, distribution_id: int, p) -> BeneficiaryRelease:
-    """Release goods to one household (the core step). Does not commit."""
+def _same_request(db: Session, user, distribution_id: int, client_ref: Optional[str]):
+    """The release this app request already saved (a retry), or None."""
+    if not client_ref:
+        return None
+    r = db.query(BeneficiaryRelease).filter(BeneficiaryRelease.client_ref == client_ref).first()
+    if r is None:
+        return None
+    if r.distribution_id != distribution_id or r.released_by_user_id != user.user_id:
+        raise HTTPException(status_code=409, detail="This request was already used. Start the release again.")
+    return r
+
+
+def record_release(db: Session, user, distribution_id: int, p) -> tuple:
+    """Release goods to one household (the core step). Returns (release,
+    new?) where new is False for a retry of a release already saved. Does
+    not commit."""
+    again = _same_request(db, user, distribution_id, getattr(p, "client_ref", None))
+    if again is not None:
+        return again, False
     d = scoped(db, user, distribution_id, lock=True)          # 1) the lock, before any sum
+    again = _same_request(db, user, distribution_id, getattr(p, "client_ref", None))
+    if again is not None:                                      # saved while we waited for the lock
+        return again, False
     _ongoing(d, "goods can be released")
     h = hh.scoped(db, user, p.household_id)                    # 2) then the household
     if h.report_id != d.report_id:
@@ -343,26 +458,32 @@ def record_release(db: Session, user, distribution_id: int, p) -> BeneficiaryRel
                             detail="This family is registered for another disaster report.")
     reason = block_reason(db, h)
     if reason is not None:
-        if h.status == "Pending" and not h.flagged and p.verify_now:
-            hh.verify(db, user, h)
+        if h.status == "Pending" and not h.flagged and h.anonymized_at is None and p.verify_now:
+            hh.verify(db, user, h, p)
         else:
             raise HTTPException(status_code=409, detail=reason)
 
-    prior = current_release(db, d.distribution_id, h.household_id)
+    prior = current_release(db, h.household_id)
     if prior is not None and p.override_reason is None:
         raise HTTPException(status_code=409, detail=jsonable_encoder({
-            "message": ("This household already received goods from this delivery. To release "
-                        "again, give an override reason."),
+            "message": ("This family already received goods today. To give again, write the "
+                        "reason (for example: a family of 12, approved by the captain)."),
             "already_received": already_received(db, prior),
         }))
 
     claimant_id, receiver_name, relationship = _receiver(db, h, p)
+    if not p.photo_file_id and (p.receiver_type == "Other" or prior is not None):
+        raise HTTPException(
+            status_code=422,
+            detail=("Take a photo of the person receiving: it is needed when someone else "
+                    "receives for the family, and when goods are given again."),
+        )
 
     lines = p.items
     if lines is None:
         if not d.pack_items:
             raise HTTPException(status_code=422, detail="Set the family pack, or list the items to release.")
-        lines = [SimpleNamespace(item_id=x.item_id, quantity=x.quantity) for x in d.pack_items]
+        lines = pack_for(d, h)
     left_by_item = balance(db, d)
     names = _items(db, left_by_item)
     for line in lines:
@@ -389,21 +510,25 @@ def record_release(db: Session, user, distribution_id: int, p) -> BeneficiaryRel
         signature_file_id=sig.file_id, photo_file_id=photo.file_id if photo else None,
         is_override=prior is not None,
         override_reason=p.override_reason if prior is not None else None,
-        released_by_user_id=user.user_id, released_at=now_utc(),
+        released_by_user_id=user.user_id, released_at=now_utc(), release_day=ph_today(),
+        client_ref=getattr(p, "client_ref", None),
     )
     r.items = [BeneficiaryReleaseItem(item_id=l.item_id, quantity=l.quantity) for l in lines]
     db.add(r)
     try:
         db.flush()
     except IntegrityError:
-        raise HTTPException(status_code=409,
-                            detail="This household already received goods from this delivery.")
+        raise HTTPException(status_code=409, detail="This family already received goods today.")
     log_action(db, user, "RELEASE GOODS", RELEASE_ENTITY, r.release_id,
                new={"distribution_id": d.distribution_id, "household_id": h.household_id,
                     "items": {str(l.item_id): l.quantity for l in lines},
                     "receiver_type": p.receiver_type, "is_override": r.is_override,
                     "override_reason": r.override_reason})
-    return r
+    goods = [{"item_name": names[l.item_id].item_name if l.item_id in names else None,
+              "unit": names[l.item_id].unit_of_measure if l.item_id in names else None,
+              "quantity": l.quantity} for l in lines]
+    messages.released(db, h, r.release_no, goods, receiver_name)
+    return r, True
 
 
 def void_release(db: Session, user, release_id: int, reason: str) -> BeneficiaryRelease:
@@ -416,11 +541,11 @@ def void_release(db: Session, user, release_id: int, reason: str) -> Beneficiary
         raise HTTPException(status_code=404, detail="Release not found")
     db.refresh(r)
     if r.voided_at is not None:
-        raise HTTPException(status_code=409, detail="This release is already voided.")
-    _ongoing(d, "releases can be voided")
-    if utc(r.released_at).astimezone(PH_TIME).date() != datetime.now(PH_TIME).date():
+        raise HTTPException(status_code=409, detail="This release is already cancelled.")
+    _ongoing(d, "releases can be cancelled")
+    if ph_day(r.released_at) != ph_today():
         raise HTTPException(status_code=409,
-                            detail="A release can be voided only on the same day it was recorded.")
+                            detail="A release can be cancelled only on the same day it was recorded.")
     r.voided_at = now_utc()
     r.voided_by_user_id = user.user_id
     r.void_reason = reason
@@ -429,6 +554,7 @@ def void_release(db: Session, user, release_id: int, reason: str) -> Beneficiary
                old={"voided": False},
                new={"voided": True, "reason": reason,
                     "items_returned": {str(i.item_id): i.quantity for i in r.items}})
+    messages.release_cancelled(db, r.household, r.release_no, reason)
     return r
 
 
@@ -463,12 +589,15 @@ def find(db: Session, user, d: Distribution, ref: Optional[str], q: Optional[str
         raise HTTPException(status_code=422, detail="Scan the QR, type the reference number, or a name.")
     out = []
     for h, v in zip(rows, hh.views(db, rows)):
-        prior = current_release(db, d.distribution_id, h.household_id)
+        prior = current_release(db, h.household_id)
         reason = block_reason(db, h)
         out.append({**v,
                     "can_release": reason is None and prior is None,
                     "block_reason": reason,
-                    "already_received": already_received(db, prior) if prior else None})
+                    "already_received": already_received(db, prior) if prior else None,
+                    "pack": [{"item_id": x.item_id, "quantity": x.quantity} for x in pack_for(d, h)]})
+    # Families who need extra care first (seniors, PWDs, mothers, small children).
+    out.sort(key=lambda row: not row["needs_extra_care"])
     return out
 
 
@@ -477,8 +606,23 @@ def find(db: Session, user, d: Distribution, ref: Optional[str], q: Optional[str
 # ---------------------------------------------------------------------------
 def walk_in(db: Session, user, d: Distribution, p) -> tuple:
     """A family not registered yet: same duplicate checks, verified by the rep
-    at once (unless it looks like a duplicate). Never rate-limited. Returns
-    (household, PIN or None); the PIN is shown once."""
+    at once (unless it looks like a duplicate) after the two checks. Never
+    rate-limited. Returns (household, PIN or None); the PIN is shown once.
+    A retry with the same client_ref returns the household already saved
+    (with a NEW PIN when it has no phone: the first answer never arrived)."""
+    if not (p.identity_checked and p.lives_in_area):
+        raise HTTPException(status_code=422, detail=hh.CHECKS_NEEDED)
+    if p.client_ref:
+        h = db.query(BeneficiaryHousehold).filter(BeneficiaryHousehold.client_ref == p.client_ref).first()
+        if h is not None:
+            if h.registered_distribution_id != d.distribution_id:
+                raise HTTPException(status_code=409, detail="This request was already used. Start again.")
+            pin = None
+            if h.phone is None and h.anonymized_at is None:
+                pin = hh.new_pin()
+                h.lookup_pin_hash = hh.pin_hash(pin)
+                db.flush()
+            return h, pin
     _ongoing(d, "walk-ins can be registered")
     if hh.is_closed(db, d.report_id):
         raise HTTPException(status_code=409,
@@ -488,7 +632,12 @@ def walk_in(db: Session, user, d: Distribution, p) -> tuple:
     pin = None if p.phone else hh.new_pin()
     data = SimpleNamespace(report_id=d.report_id, barangay_id=d.barangay_id, sitio_id=p.sitio_id,
                            first_name=p.first_name, family_name=p.family_name,
-                           member_count=p.member_count, claimants=p.claimants)
+                           member_count=p.member_count, claimants=p.claimants,
+                           senior_count=p.senior_count, pwd_count=p.pwd_count,
+                           pregnant_lactating_count=p.pregnant_lactating_count,
+                           child_under5_count=p.child_under5_count,
+                           id_number=p.id_number, no_id_reason=p.no_id_reason,
+                           client_ref=p.client_ref)
     h = hh.create_household(db, data, photo, phone=p.phone,
                             pin_hash=hh.pin_hash(pin) if pin else None, walk_in_by=user)
     h.registered_distribution_id = d.distribution_id
@@ -499,5 +648,9 @@ def walk_in(db: Session, user, d: Distribution, p) -> tuple:
     db.flush()
     log_action(db, user, "REGISTER WALK-IN", hh.ENTITY, h.household_id,
                new={"distribution_id": d.distribution_id, "status": h.status,
-                    "has_phone": p.phone is not None, "flagged": h.flagged})
+                    "has_phone": p.phone is not None, "flagged": h.flagged,
+                    "has_id_photo": photo is not None, "identity_checked": True,
+                    "lives_in_area": True})
+    if p.phone:
+        messages.registered(db, h)
     return h, pin

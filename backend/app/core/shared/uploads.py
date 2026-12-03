@@ -10,6 +10,7 @@ Used by:
     and "receipt_slip_photo"
 """
 
+import logging
 import hashlib
 import io
 import secrets
@@ -339,13 +340,27 @@ def purge_unclaimed(db: Session, older_than: timedelta = PURGE_UNCLAIMED_AFTER) 
 _RETENTION_JOBS: dict = {}
 
 
-def register_retention_job(name: str, job) -> None:
-    _RETENTION_JOBS[name] = job
+def register_retention_job(name: str, job, in_requests: bool = True) -> None:
+    """[in_requests]=False: a slow job (sending texts, anonymising) that runs
+    only in the scheduled sweep, never inside a user's request."""
+    _RETENTION_JOBS[name] = (job, in_requests)
 
 
-def run_retention_jobs(db: Session) -> dict:
-    """{job name: how many deleted} for every registered job."""
-    return {name: job(db) for name, job in _RETENTION_JOBS.items()}
+def run_retention_jobs(db: Session, in_request: bool = False) -> dict:
+    """{job name: how many deleted} for every registered job. Each job runs
+    in its own savepoint: one that fails (e.g. a table a migration has not
+    added yet) is logged and skipped, and never breaks the request."""
+    out = {}
+    for name, (job, in_requests) in _RETENTION_JOBS.items():
+        if in_request and not in_requests:
+            continue
+        try:
+            with db.begin_nested():
+                out[name] = job(db)
+        except Exception:
+            logging.getLogger(__name__).exception("Retention job %s failed", name)
+            out[name] = 0
+    return out
 
 
 def unclaimed_bytes(db: Session) -> int:

@@ -12,7 +12,7 @@ Rules under test:
   - review: CSWS Main Office only; a note is required for Needs
     clarification; the rep is notified
   - resume: Accepted + "Held for next round" + stock left -> Ongoing,
-    audited, CSWS notified; the once-per-delivery rule still applies
+    audited, CSWS notified; the once-a-day rule still applies
   - "Return to CSWS": a pending return with the per-item balance; CSWS
     Main Office confirms it after accepting the report, with what it
     counted (a reason when different); only then does the report's
@@ -24,6 +24,7 @@ from core.m10_beneficiary_distribution.models import Distribution
 from core.notifications.notification_model import Notification
 from core.shared.audit_log_model import AuditLog
 from tests.beneficiary_helpers import (
+    WALK_IN_OK,
     add_items, balances, db_session, household_id, make_delivery, make_report, register,
     release, start, verified,
 )
@@ -90,7 +91,7 @@ def test_report_is_worked_out_from_the_records(api):
     ok(release(client, t, dist, b, items=[(1, 2)]), 201)
     walk = ok(client.post(f"/distributions/{dist}/walk-in", headers=t["brgy"], json={
         "first_name": "Walk", "family_name": "In", "sitio_id": 1, "member_count": 2,
-        "consent": True}), 201)["household"]["household_id"]
+        "consent": True, **WALK_IN_OK}), 201)["household"]["household_id"]
     ok(release(client, t, dist, walk, items=[(2, 2)]), 201)
 
     rep = _report(client, t, dist)
@@ -193,7 +194,7 @@ def test_needs_clarification_only_edits_the_report(api):
                       json={"items": [{"item_id": 1, "quantity": 1}]}).status_code == 409
     assert client.post(f"/distributions/{dist}/walk-in", headers=t["brgy"], json={
         "first_name": "Ab", "family_name": "Cd", "sitio_id": 1, "member_count": 1,
-        "consent": True}).status_code == 409
+        "consent": True, **WALK_IN_OK}).status_code == 409
 
     out = _submit(client, t, dist, remarks="v2: kept for the next round on the captain's advice",
                   leftover_action="Held for next round", proof_photo_file_id=_proof(client, t))
@@ -217,7 +218,7 @@ def test_resume_held_leftovers(api):
     out = ok(client.post(f"/distributions/{dist}/resume", headers=t["brgy"]))
     assert out["status"] == "Ongoing"
 
-    # Round 2: the once-per-delivery rule still holds.
+    # Round 2 the same day: the once-a-day rule still holds.
     assert release(client, t, dist, a, items=[(1, 1)]).status_code == 409
     ok(release(client, t, dist, a, items=[(1, 1)], override_reason="Second round top-up"), 201)
     ok(release(client, t, dist, b, items=[(1, 19)]), 201)

@@ -8,14 +8,22 @@ Barangay Receiving Representative  its own barangay only (barangay_scope);
 CSWS Main Office, Administrator     every barangay (the Administrator reads only)
 Public                              nothing here; see public_routes.py
 
-Duplicate checks (within one report)
-------------------------------------
-same phone                          refused (409), and enforced by the unique
+Duplicate checks
+----------------
+same phone, same report             refused (409), and enforced by the unique
                                     constraint uq_beneficiary_households_report_phone
-same head name + barangay + sitio   saved, flagged "possible duplicate" with a
-                                    link to the earliest matching record that
-                                    is not Rejected; must be merged or marked
-                                    "Not a duplicate" before it can be verified
+Saved but flagged "possible duplicate" (find_duplicate), with a link to the
+earliest matching record that is not Rejected and a reason; must be merged
+or marked "Not a duplicate" before it can be verified or get goods:
+  Same ID number          anywhere in the same disaster event (HMAC only)
+  Same phone number       another report of the same disaster event
+  Same name               same barangay (and "another sitio" when it differs)
+  Similar name            same barangay: "Ma. Dela Cruz" ~ "Maria Delacruz"
+  Head is a claimant      the new head is listed as an allowed claimant of
+                          another family of the barangay (husband and wife
+                          registering separately), or the other way round
+"The same disaster event": every report of the report's DisasterEvent, or
+the report alone when it has no event.
 
 Privacy: nothing here writes a name or phone number to a log line or to an
 audit row (log_privacy, RA 10173); audit rows carry ids and statuses only.
@@ -25,7 +33,8 @@ import hmac
 import re
 import secrets
 from datetime import datetime, timezone
-from typing import Iterable, Optional
+from difflib import SequenceMatcher
+from typing import Iterable, Optional, Tuple
 
 from fastapi import HTTPException, status
 from fastapi.responses import FileResponse
@@ -151,23 +160,115 @@ def claim_id_photo(db: Session, ref, user=None) -> Upload:
     return up
 
 
-def name_match(db: Session, h: BeneficiaryHousehold) -> Optional[int]:
-    """The earliest other household of the same report with the same head
-    name, barangay and sitio that is not Rejected."""
-    q = (db.query(BeneficiaryHousehold.household_id)
-         .filter(BeneficiaryHousehold.report_id == h.report_id,
-                 BeneficiaryHousehold.barangay_id == h.barangay_id,
-                 BeneficiaryHousehold.first_name_norm == h.first_name_norm,
-                 BeneficiaryHousehold.family_name_norm == h.family_name_norm,
-                 BeneficiaryHousehold.status != "Rejected"))
-    if h.sitio_id is None:
-        q = q.filter(BeneficiaryHousehold.sitio_id.is_(None))
-    else:
-        q = q.filter(BeneficiaryHousehold.sitio_id == h.sitio_id)
+# ---------------------------------------------------------------------------
+# Duplicate checks
+# ---------------------------------------------------------------------------
+SIMILAR = 0.88                       # SequenceMatcher ratio for "Similar name"
+_NOT_LETTERS = re.compile(r"[^a-z0-9\s]")
+# Short forms people write on forms; suffixes do not tell families apart.
+_SAME_AS = {"ma": "maria", "sto": "santo", "sta": "santa", "jr": "", "sr": "",
+            "ii": "", "iii": "", "iv": ""}
+
+
+def match_key(name: str) -> str:
+    """'Ma. Dela-Cruz Jr.' -> 'mariadelacruz': what the name checks compare
+    (letters only, short forms written out, no spaces: 'de la' = 'dela')."""
+    words = _NOT_LETTERS.sub(" ", norm(name)).split()
+    return "".join(_SAME_AS.get(w, w) for w in words)
+
+
+def _ratio(a: str, b: str) -> float:
+    return SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+
+
+def same_person(first_a: str, family_a: str, first_b: str, family_b: str) -> bool:
+    """Do two names look like one person? The first names must match on
+    their own ('Jon' ~ 'John', 'Maria' ~ 'Maria Clara', 'Ma.' = 'Maria'),
+    so relatives sharing a family name ('Dan' and 'Ana Dela Cruz') are
+    NOT flagged; then the family names ('Dela Cruz' ~ 'Delacruz') or the
+    whole name must be close."""
+    fa, fb = match_key(first_a), match_key(first_b)
+    la, lb = match_key(family_a), match_key(family_b)
+    if not fa or not fb:
+        return False
+    first_ok = (fa == fb or (min(len(fa), len(fb)) >= 3 and (fa.startswith(fb) or fb.startswith(fa)))
+                or _ratio(fa, fb) >= 0.85)
+    if not first_ok:
+        return False
+    return la == lb or _ratio(la, lb) >= SIMILAR or _ratio(fa + la, fb + lb) >= 0.9
+
+
+def _split(full_name: str) -> tuple:
+    """'Maria Dela Cruz' -> ('Maria', 'Dela Cruz'): a claimant's one name field."""
+    parts = norm(full_name).split(" ", 1)
+    return parts[0], parts[1] if len(parts) > 1 else ""
+
+
+def event_report_ids(db: Session, report_id: int) -> set:
+    """Every report of the same disaster event (the report alone without one)."""
+    r = db.get(DisasterReport, report_id)
+    if r is None or r.event_id is None:
+        return {report_id}
+    return {rid for (rid,) in db.query(DisasterReport.report_id)
+            .filter(DisasterReport.event_id == r.event_id, DisasterReport.deleted_at.is_(None))} | {report_id}
+
+
+def id_number_hash(raw: Optional[str]) -> Optional[str]:
+    """HMAC of the ID card number (letters and digits, upper case). Never
+    stored as typed; the same number always gives the same value, so two
+    registrations with one ID are found."""
+    clean = re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
+    if len(clean) < 4:
+        return None
+    return hmac.new(settings.SECRET_KEY.encode(), f"beneficiary-id:{clean}".encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def find_duplicate(db: Session, h: BeneficiaryHousehold, claimant_names=None) -> Tuple[Optional[int], Optional[str]]:
+    """(earliest matching household id, reason) or (None, None). Checks in
+    order of certainty; see the module notes."""
+    reports = event_report_ids(db, h.report_id)
+    pool = (db.query(BeneficiaryHousehold)
+            .options(selectinload(BeneficiaryHousehold.claimants))
+            .filter(BeneficiaryHousehold.report_id.in_(reports),
+                    BeneficiaryHousehold.status != "Rejected",
+                    BeneficiaryHousehold.anonymized_at.is_(None)))
     if h.household_id is not None:
-        q = q.filter(BeneficiaryHousehold.household_id != h.household_id)
-    row = q.order_by(BeneficiaryHousehold.household_id).first()
-    return row[0] if row else None
+        pool = pool.filter(BeneficiaryHousehold.household_id != h.household_id)
+    pool = pool.order_by(BeneficiaryHousehold.household_id).all()
+
+    if h.id_number_hash:
+        for o in pool:
+            if o.id_number_hash == h.id_number_hash:
+                return o.household_id, "Same ID number"
+    if h.phone:
+        for o in pool:
+            if o.phone == h.phone and o.report_id != h.report_id:
+                return o.household_id, "Same phone number (another report of this disaster)"
+
+    here = [o for o in pool if o.barangay_id == h.barangay_id]
+    for o in here:
+        if o.first_name_norm == h.first_name_norm and o.family_name_norm == h.family_name_norm:
+            if o.sitio_id == h.sitio_id:
+                return o.household_id, "Same name"
+    for o in here:
+        if o.first_name_norm == h.first_name_norm and o.family_name_norm == h.family_name_norm:
+            return o.household_id, "Same name, another sitio"
+    for o in here:
+        if same_person(h.first_name, h.family_name, o.first_name, o.family_name):
+            return o.household_id, "Similar name"
+    mine = [_split(n) for n in (claimant_names if claimant_names is not None
+                                else [c.full_name for c in h.claimants])]
+    for o in here:
+        if any(same_person(h.first_name, h.family_name, *_split(c.full_name)) for c in o.claimants):
+            return o.household_id, "The family head is listed as a claimant of another family"
+        if any(same_person(f, l, o.first_name, o.family_name) for f, l in mine):
+            return o.household_id, "A claimant is the head of another family"
+    return None, None
+
+
+def flag_duplicate(db: Session, h: BeneficiaryHousehold, claimant_names=None) -> None:
+    h.possible_duplicate_of_id, h.duplicate_reason = find_duplicate(db, h, claimant_names)
 
 
 # One answer whether the record is Pending, Verified or Rejected, and with
@@ -218,10 +319,12 @@ def pin_matches(stored: Optional[str], pin: str) -> bool:
 def create_household(db: Session, data, id_photo: Optional[Upload], *, phone: Optional[str],
                      pin_hash: Optional[str] = None, walk_in_by=None) -> BeneficiaryHousehold:
     """Save a Pending household after the report, sitio and ID checks.
-    Same-phone duplicates are refused (409); same-name duplicates are saved
-    and flagged. Does not commit."""
+    Same-phone duplicates in the report are refused (409); every other kind
+    of duplicate is saved and flagged (find_duplicate). Does not commit."""
     if phone_taken(db, data.report_id, phone):
         raise HTTPException(status_code=409, detail=PHONE_TAKEN)
+    care = {k: getattr(data, k, 0) or 0 for k in
+            ("senior_count", "pwd_count", "pregnant_lactating_count", "child_under5_count")}
     h = BeneficiaryHousehold(
         report_id=data.report_id,
         barangay_id=data.barangay_id,
@@ -233,13 +336,17 @@ def create_household(db: Session, data, id_photo: Optional[Upload], *, phone: Op
         phone=phone,
         lookup_pin_hash=pin_hash,
         member_count=data.member_count,
+        **care,
         id_photo_file_id=id_photo.file_id if id_photo is not None else None,
+        id_number_hash=id_number_hash(getattr(data, "id_number", None)),
+        no_id_reason=getattr(data, "no_id_reason", None) if id_photo is None else None,
+        client_ref=getattr(data, "client_ref", None),
         consent_at=now_utc(),
         status="Pending",
         registered_at_distribution=walk_in_by is not None,
         registered_by_user_id=walk_in_by.user_id if walk_in_by is not None else None,
     )
-    h.possible_duplicate_of_id = name_match(db, h)
+    flag_duplicate(db, h, [c.full_name for c in data.claimants])
     h.claimants = [BeneficiaryClaimant(full_name=c.full_name, relationship_to_head=c.relationship)
                    for c in data.claimants]
     db.add(h)
@@ -307,11 +414,20 @@ def views(db: Session, rows: Iterable[BeneficiaryHousehold]) -> list:
             "phone": h.phone,
             "has_lookup_pin": h.lookup_pin_hash is not None,
             "member_count": h.member_count,
+            "senior_count": h.senior_count or 0,
+            "pwd_count": h.pwd_count or 0,
+            "pregnant_lactating_count": h.pregnant_lactating_count or 0,
+            "child_under5_count": h.child_under5_count or 0,
+            "needs_extra_care": h.needs_extra_care,
+            "has_id_number": h.id_number_hash is not None,
+            "no_id_reason": h.no_id_reason,
+            "anonymized": h.anonymized_at is not None,
             "status": h.status,
             "rejection_reason": h.rejection_reason,
             "flagged": h.flagged,
             "possible_duplicate_of": (_ref(linked.get(h.possible_duplicate_of_id), with_name=True)
                                       if h.flagged else None),
+            "duplicate_reason": h.duplicate_reason if h.flagged else None,
             "duplicate_of": _ref(linked.get(h.duplicate_of_household_id)),
             "registered_at_distribution": bool(h.registered_at_distribution),
             "has_id_photo": h.id_photo_file_id is not None,
@@ -386,6 +502,10 @@ def counts(db: Session, user, report_id: Optional[int]) -> dict:
         "flagged": flagged,
         # "—" in the app when the report has no count.
         "affected_families": report.affected_families if visible else None,
+        # More families registered than the report says were affected: CSWS
+        # and the barangay should look again (or update the report).
+        "over_affected": bool(visible and report.affected_families is not None
+                              and tally["Pending"] + tally["Verified"] > report.affected_families),
         "list_closed": closure is not None and closure.closed_at is not None,
         "closed_at": closure.closed_at if closure is not None else None,
     }
@@ -399,7 +519,15 @@ def _audit(db, user, action, h, old_status, **extra):
                old={"status": old_status}, new={"status": h.status, **extra})
 
 
-def verify(db: Session, user, h: BeneficiaryHousehold) -> None:
+CHECKS_NEEDED = ("Confirm both checks: you saw a valid ID (or a barangay official knows this "
+                 "family), and the family lives in this barangay and was affected.")
+
+
+def verify(db: Session, user, h: BeneficiaryHousehold, checks=None) -> None:
+    """checks: identity_checked and lives_in_area, both confirmed by the rep
+    (recorded in the audit row)."""
+    if checks is None or not (checks.identity_checked and checks.lives_in_area):
+        raise HTTPException(status_code=422, detail=CHECKS_NEEDED)
     if h.status != "Pending":
         raise HTTPException(status_code=409, detail=f"Only a Pending household can be verified "
                                                     f"(this one is {h.status}).")
@@ -413,7 +541,10 @@ def verify(db: Session, user, h: BeneficiaryHousehold) -> None:
     h.status = "Verified"
     h.verified_at = now_utc()
     h.verified_by_user_id = user.user_id
-    _audit(db, user, "VERIFY BENEFICIARY", h, "Pending")
+    _audit(db, user, "VERIFY BENEFICIARY", h, "Pending",
+           identity_checked=True, lives_in_area=True)
+    from core.m10_beneficiary_distribution import messages
+    messages.verified(db, h)
 
 
 def has_release(db: Session, h: BeneficiaryHousehold) -> bool:
@@ -452,7 +583,7 @@ def reject(db: Session, user, h: BeneficiaryHousehold, reason: str,
     if has_release(db, h):
         raise HTTPException(
             status_code=409,
-            detail="This household already received goods. Void the release first.",
+            detail="This family already received goods. Cancel that release first (only on the same day).",
         )
     old = h.status
     h.status = "Rejected"
@@ -460,11 +591,14 @@ def reject(db: Session, user, h: BeneficiaryHousehold, reason: str,
     h.rejected_at = now_utc()
     h.rejected_by_user_id = user.user_id
     h.possible_duplicate_of_id = None
+    h.duplicate_reason = None
+    from core.m10_beneficiary_distribution import messages
     if duplicate_of is not None:
         h.duplicate_of_household_id = duplicate_of.household_id
         _audit(db, user, "MERGE BENEFICIARY", h, old, duplicate_of=duplicate_of.household_id)
     else:
         _audit(db, user, "REJECT BENEFICIARY", h, old, reason=reason)
+        messages.rejected(db, h)
 
 
 def reopen(db: Session, user, h: BeneficiaryHousehold) -> None:
@@ -477,9 +611,9 @@ def reopen(db: Session, user, h: BeneficiaryHousehold) -> None:
     h.duplicate_of_household_id = None
     h.verified_at = None
     h.verified_by_user_id = None
-    # The duplicate checks run again. The phone stays unique per report by
-    # the constraint, so only the name check can find something new.
-    h.possible_duplicate_of_id = name_match(db, h)
+    # The duplicate checks run again (the phone stays unique per report by
+    # the constraint).
+    flag_duplicate(db, h)
     _audit(db, user, "REOPEN BENEFICIARY", h, "Rejected",
            flagged=h.possible_duplicate_of_id is not None)
 
@@ -499,6 +633,7 @@ def merge(db: Session, user, dup: BeneficiaryHousehold, keep_id: int) -> None:
     reject(db, user, dup, f"Duplicate of {keep.reference_no}", duplicate_of=keep)
     if keep.possible_duplicate_of_id == dup.household_id:
         keep.possible_duplicate_of_id = None
+        keep.duplicate_reason = None
 
 
 def not_duplicate(db: Session, user, h: BeneficiaryHousehold) -> None:
@@ -506,6 +641,7 @@ def not_duplicate(db: Session, user, h: BeneficiaryHousehold) -> None:
         raise HTTPException(status_code=409, detail="This household is not flagged as a possible duplicate.")
     was = h.possible_duplicate_of_id
     h.possible_duplicate_of_id = None
+    h.duplicate_reason = None
     _audit(db, user, "NOT A DUPLICATE", h, h.status, was_flagged_against=was)
 
 

@@ -99,6 +99,14 @@ def return_confirmed(db: Session, d) -> None:
                f"#{d.distribution_id} ({_place(db, d)}).", ENTITY_DISTRIBUTION, d.distribution_id)
 
 
+def leftovers_sent_back(db: Session, d) -> None:
+    for uid in user_ids_with_role(db, [CSWS_ROLE]):
+        notify(db, uid, "distribution_leftovers_returned", "Leftovers coming back",
+               f"The barangay is sending back the held leftovers of distribution "
+               f"#{d.distribution_id} ({_place(db, d)}). Count them when they arrive.",
+               ENTITY_DISTRIBUTION, d.distribution_id)
+
+
 def complaint_received(db: Session, complaint, household) -> None:
     """CSWS Main Office only, never the barangay (spec section 6)."""
     from core.reference_data.barangay_model import Barangay

@@ -26,6 +26,8 @@ from core.m10_beneficiary_distribution.models import (
 )
 from core.shared.audit_log_model import AuditLog
 from tests.beneficiary_helpers import (
+    WALK_IN_OK,
+    CHECKS,
     add_items, add_sitios, balances, db_session, household_id, make_delivery, make_report,
     register, release, signature, start, verified,
 )
@@ -105,7 +107,7 @@ def test_bad_item_lines(api):
     assert release(client, t, dist, hid, items=[]).status_code == 422
 
 
-# ------------------------------------------------- once per delivery
+# ---------------------------------------------------- once per day
 def test_second_release_needs_an_override_reason(api):
     client, t = api
     rid, dist = _setup(client, t)
@@ -118,7 +120,11 @@ def test_second_release_needs_an_override_reason(api):
     assert detail["already_received"]["release_no"] == first["release_no"]
     assert detail["already_received"]["receiver_name"] == "Lorna Tan"
     assert detail["already_received"]["released_at"] and detail["already_received"]["released_by"]
-    assert "override" in detail["message"].lower()
+    assert "already received goods today" in detail["message"].lower()
+    assert "give again" in detail["message"].lower()
+    # Giving again needs a photo of the receiver too.
+    r = release(client, t, dist, hid, items=[(1, 5)], override_reason="Family of 12", photo_file_id=None)
+    assert r.status_code == 422 and "photo" in r.json()["detail"].lower()
 
     assert release(client, t, dist, hid, items=[(1, 5)], override_reason="  ").status_code == 422
     second = ok(release(client, t, dist, hid, items=[(1, 5)],
@@ -146,8 +152,8 @@ def test_override_still_obeys_the_stock_rule(api):
     assert release(client, t, dist, hid, items=[(1, 3)], override_reason="Big family").status_code == 409
 
 
-def test_the_database_enforces_once_per_delivery(api):
-    """The partial unique index, without the API's own check."""
+def test_the_database_enforces_once_per_day(api):
+    """The partial unique index (household, day), without the API's own check."""
     import pytest
     from sqlalchemy.exc import IntegrityError
     client, t = api
@@ -159,7 +165,7 @@ def test_the_database_enforces_once_per_delivery(api):
         row = db.get(BeneficiaryRelease, first["release_id"])
         db.add(BeneficiaryRelease(distribution_id=dist, household_id=hid, receiver_type="Head",
                                   receiver_name="X Y", signature_file_id=row.signature_file_id,
-                                  released_by_user_id=row.released_by_user_id))
+                                  released_by_user_id=row.released_by_user_id, release_day=row.release_day))
         with pytest.raises(IntegrityError):
             db.flush()
         db.rollback()
@@ -168,10 +174,10 @@ def test_the_database_enforces_once_per_delivery(api):
         row.voided_at, row.void_reason = datetime.now(timezone.utc), "Wrong family"
         db.add(BeneficiaryRelease(distribution_id=dist, household_id=hid, receiver_type="Head",
                                   receiver_name="X Y", signature_file_id=row.signature_file_id,
-                                  released_by_user_id=row.released_by_user_id))
+                                  released_by_user_id=row.released_by_user_id, release_day=row.release_day))
         db.add(BeneficiaryRelease(distribution_id=dist, household_id=hid, receiver_type="Head",
                                   receiver_name="X Y", signature_file_id=row.signature_file_id,
-                                  released_by_user_id=row.released_by_user_id,
+                                  released_by_user_id=row.released_by_user_id, release_day=row.release_day,
                                   is_override=True, override_reason="ok"))
         db.flush()
         db.rollback()
@@ -357,7 +363,7 @@ def test_a_household_with_goods_cannot_be_rejected_or_merged_away(api):
     rid, dist = _setup(client, t)
     keep = household_id(register(client, rid)["reference_no"])
     got = household_id(register(client, rid, first_name="Other")["reference_no"])
-    ok(client.post(f"/beneficiaries/{got}/verify", headers=t["brgy"]))
+    ok(client.post(f"/beneficiaries/{got}/verify", headers=t["brgy"], json=CHECKS))
     ok(release(client, t, dist, got, items=[(1, 1)]), 201)
     assert client.post(f"/beneficiaries/{got}/reject", headers=t["brgy"],
                        json={"reason": "Moved"}).status_code == 409
@@ -397,7 +403,7 @@ def test_find_by_reference_and_by_name(api):
 # ------------------------------------------------------------- walk-ins
 def _walk_in(client, t, dist, **kw):
     body = {"first_name": "Walk", "family_name": "In", "sitio_id": 1, "member_count": 4,
-            "consent": True, "claimants": [], **kw}
+            "consent": True, "claimants": [], **WALK_IN_OK, **kw}
     return client.post(f"/distributions/{dist}/walk-in", headers=t["brgy"], json=body)
 
 

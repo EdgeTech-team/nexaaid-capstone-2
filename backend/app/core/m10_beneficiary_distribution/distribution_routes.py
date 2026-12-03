@@ -8,7 +8,7 @@
     POST  /distributions/{id}/walk-in            rep: register a walk-in family
     POST  /distributions/{id}/releases           rep: release goods to a family
     GET   /distributions/{id}/releases           releases, voided too, newest first
-    POST  /releases/{id}/void                    rep: same day, reason required
+    POST  /releases/{id}/void                    rep: cancel a release; same day, reason required
     GET   /releases/{id}/signature | /photo      rep of that barangay, CSWS Main Office, Administrator
     PATCH /beneficiaries/{id}/phone              rep: add a phone later (audited)
 
@@ -16,7 +16,8 @@ Phase 3:
     GET   /distributions/{id}/report             the generated distribution report
     POST  /distributions/{id}/submit             rep (Ongoing or Needs clarification)
     POST  /distributions/{id}/review             CSWS Main Office: Accepted / Needs clarification
-    POST  /distributions/{id}/resume             rep: Accepted + held leftovers -> Ongoing
+    POST  /distributions/{id}/resume             rep: Accepted + held leftovers -> Ongoing (before hold_until)
+    POST  /distributions/{id}/return-leftovers   rep: Accepted + held leftovers -> send back to CSWS
     GET   /distributions/{id}/proof-photo        rep of that barangay, CSWS Main Office, Administrator
     GET   /distribution-returns                  CSWS Main Office, Administrator
     POST  /distribution-returns/{id}/confirm     CSWS Main Office: counted quantities
@@ -27,7 +28,7 @@ Readers: the rep (own barangay), CSWS Main Office, the Administrator.
 """
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -35,7 +36,7 @@ from core.m1_user_management.auth import require_role
 from core.m10_beneficiary_distribution import distributions as dist
 from core.m10_beneficiary_distribution import households as hh
 from core.m10_beneficiary_distribution.models import BeneficiaryRelease, Distribution
-from core.m10_beneficiary_distribution import lookup, reports
+from core.m10_beneficiary_distribution import lookup, messages, reports
 from core.m10_beneficiary_distribution.models import BeneficiaryComplaint, DistributionReturn
 from core.m10_beneficiary_distribution.schemas import (
     ConfirmReturnIn, PackIn, PhoneIn, ReasonIn, ReleaseIn, ResolveIn, ReviewIn, StartIn, SubmitIn,
@@ -90,7 +91,7 @@ def list_distributions(
         q = q.filter(Distribution.status == status)
     rows, total = paginate_query(q, page, Distribution.started_at.desc(), Distribution.distribution_id.desc())
     set_total_header(response, page, total)
-    return [dist.view(db, d) for d in rows]
+    return dist.views(db, rows)
 
 
 @router.get("/{distribution_id}")
@@ -103,7 +104,7 @@ def get_distribution(distribution_id: int, db: Session = Depends(get_db),
 def set_pack(distribution_id: int, payload: PackIn, db: Session = Depends(get_db),
              user=Depends(require_role(*REP))):
     d = dist.scoped(db, user, distribution_id, lock=True)
-    dist.set_pack(db, user, d, payload.items)
+    dist.set_pack(db, user, d, payload.items, payload.large_family_from)
     db.commit()
     db.refresh(d)
     return dist.view(db, d)
@@ -118,11 +119,12 @@ def find_household(distribution_id: int, ref: Optional[str] = Query(None, max_le
 
 
 @router.post("/{distribution_id}/walk-in", status_code=201)
-def walk_in(distribution_id: int, payload: WalkInIn, db: Session = Depends(get_db),
-            user=Depends(require_role(*REP))):
+def walk_in(distribution_id: int, payload: WalkInIn, background: BackgroundTasks,
+            db: Session = Depends(get_db), user=Depends(require_role(*REP))):
     d = dist.scoped(db, user, distribution_id)
     h, pin = dist.walk_in(db, user, d, payload)
     db.commit()
+    messages.after_commit(db, background)
     db.refresh(h)
     if h.flagged:
         message = ("Saved, but this family may be a duplicate of an earlier registration. "
@@ -136,11 +138,17 @@ def walk_in(distribution_id: int, payload: WalkInIn, db: Session = Depends(get_d
 
 
 @router.post("/{distribution_id}/releases", status_code=201)
-def create_release(distribution_id: int, payload: ReleaseIn, db: Session = Depends(get_db),
+def create_release(distribution_id: int, payload: ReleaseIn, response: Response,
+                   background: BackgroundTasks, db: Session = Depends(get_db),
                    user=Depends(require_role(*REP))):
-    r = dist.record_release(db, user, distribution_id, payload)
+    """201 for a new release; 200 with the same release when the app sends
+    a request again (same client_ref) after a dropped connection."""
+    r, new = dist.record_release(db, user, distribution_id, payload)
     db.commit()
+    messages.after_commit(db, background)
     db.refresh(r)
+    if not new:
+        response.status_code = 200
     return dist.release_views(db, [r])[0]
 
 
@@ -156,10 +164,12 @@ def list_releases(distribution_id: int, response: Response, page: PageParams = D
 
 
 @release_router.post("/{release_id}/void")
-def void_release(release_id: int, payload: ReasonIn, db: Session = Depends(get_db),
-                 user=Depends(require_role(*REP))):
+def void_release(release_id: int, payload: ReasonIn, background: BackgroundTasks,
+                 db: Session = Depends(get_db), user=Depends(require_role(*REP))):
+    """Cancel a release (shown as "Cancel this release" in the app)."""
     r = dist.void_release(db, user, release_id, payload.reason)
     db.commit()
+    messages.after_commit(db, background)
     db.refresh(r)
     return dist.release_views(db, [r])[0]
 
@@ -238,6 +248,16 @@ def resume_distribution(distribution_id: int, db: Session = Depends(get_db),
     return reports.report(db, d)
 
 
+@router.post("/{distribution_id}/return-leftovers")
+def return_leftovers(distribution_id: int, db: Session = Depends(get_db),
+                     user=Depends(require_role(*REP))):
+    d = dist.scoped(db, user, distribution_id, lock=True)
+    reports.return_leftovers(db, user, d)
+    db.commit()
+    db.refresh(d)
+    return reports.report(db, d)
+
+
 @router.get("/{distribution_id}/proof-photo")
 def proof_photo(distribution_id: int, db: Session = Depends(get_db),
                 user=Depends(require_role(*READERS))):
@@ -287,8 +307,8 @@ def list_complaints(response: Response, status: Optional[str] = Query(None, max_
 
 
 @complaint_router.post("/{complaint_id}/resolve")
-def resolve_complaint(complaint_id: int, payload: ResolveIn, db: Session = Depends(get_db),
-                      user=Depends(require_role(*CSWS))):
+def resolve_complaint(complaint_id: int, payload: ResolveIn, background: BackgroundTasks,
+                      db: Session = Depends(get_db), user=Depends(require_role(*CSWS))):
     from core.m4_donation_management.donation_expiry import now_utc
     from core.shared.audit import log_action
     c = (db.query(BeneficiaryComplaint).filter(BeneficiaryComplaint.complaint_id == complaint_id)
@@ -304,6 +324,8 @@ def resolve_complaint(complaint_id: int, payload: ResolveIn, db: Session = Depen
     db.flush()
     log_action(db, user, "RESOLVE COMPLAINT", "beneficiary_complaints", c.complaint_id,
                old={"status": "Open"}, new={"status": "Resolved"})
+    lookup.answered(db, c)
     db.commit()
+    messages.after_commit(db, background)
     db.refresh(c)
     return lookup.complaint_views(db, [c])[0]
