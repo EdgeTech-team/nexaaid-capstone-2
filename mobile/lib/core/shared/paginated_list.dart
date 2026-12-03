@@ -10,13 +10,14 @@ import 'widgets.dart';
 // ---------------------------------------------------------------------------
 // NF-003 (NEW FEATURE): one paged list for every module.
 //
-// Lists show 10 records per page with numbered pages (IT expert, UAT:
-// "pagination"): "Showing 11–20 of 107" and ‹ 1 2 3 … 6 › under the list.
-// Opening another page replaces the 20 rows on screen with the next 20.
+// Lists show 10 records per page by default with numbered pages (IT expert,
+// UAT: "pagination"): "Showing 11–20 of 107" and ‹ 1 2 3 … 6 › under the
+// list. A screen can set a different page size. Opening another page replaces
+// the current rows with the next page.
 //
 // The backend answers `?limit=&offset=` with one page (a JSON array) and the
 // number of matching rows in the X-Total-Count header (ApiResult.total).
-// Page n is offset (n - 1) × 20.
+// Page n is offset (n - 1) × pageSize.
 //
 //   final c = PagedController(
 //     fetch: (offset, limit) => api.get('/things', query: {
@@ -35,8 +36,7 @@ import 'widgets.dart';
 
 typedef PageFetch = Future<ApiResult> Function(int offset, int limit);
 
-/// Records per page, everywhere (team decision: 10, so the page buttons
-/// stay within a screen or two on a phone).
+/// Default records per page (team decision: 10).
 const defaultPageSize = 10;
 
 class PagedController extends ChangeNotifier {
@@ -44,7 +44,7 @@ class PagedController extends ChangeNotifier {
     : _fetchPage = fetch;
 
   PageFetch _fetchPage;
-  final int pageSize;
+  int pageSize;
 
   /// The rows of the page on screen, in the server's order.
   final List<Map> items = [];
@@ -93,6 +93,17 @@ class PagedController extends ChangeNotifier {
     total = null;
     loadedOnce = false;
     return _load(1);
+  }
+
+  /// Change the number of records shown on a page and reload from page 1.
+  Future<void> setPageSize(int value) {
+    if (value < 1) {
+      throw ArgumentError.value(value, 'value', 'Must be a positive page size');
+    }
+    if (value == pageSize) return Future.value();
+    pageSize = value;
+    page = 1;
+    return refresh();
   }
 
   /// Open page [n] (1 = first). Out-of-range pages are ignored.
@@ -189,7 +200,7 @@ class PagedController extends ChangeNotifier {
   }
 }
 
-/// A list of 10 records per page with numbered pages under it, a loading
+/// A list of [PagedController.pageSize] records per page with numbered pages under it, a loading
 /// line while another page loads, an inline error + Retry that keeps the
 /// rows on screen, and the screen's empty state. Pull down to refresh; the
 /// web build also gets a refresh button.

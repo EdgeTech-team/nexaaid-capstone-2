@@ -49,12 +49,32 @@ void main() {
     );
   });
 
+  test(
+    'Registration name formatter converts lowercase letters to uppercase',
+    () {
+      expect(
+        UppercaseNameFormatter.apply('MARÍA DELA CRUZ'),
+        'MARÍA DELA CRUZ',
+      );
+      expect(
+        UppercaseNameFormatter.apply('maria dela cruz'),
+        'MARIA DELA CRUZ',
+      );
+    },
+  );
+
   test('Phone and password rules match the backend', () {
     expect(Validators.phMobile('09171234567'), isNull);
     expect(Validators.phMobile('0917123456'), isNotNull); // 10 digits
     expect(Validators.phMobile('08171234567'), isNotNull); // not 09
     expect(Validators.newPassword('testpass123'), isNotNull); // no upper/symbol
     expect(Validators.newPassword('Relief#2026ok'), isNull);
+  });
+
+  test('Registration email local part allows only letters, numbers, and underscores', () {
+    expect(Validators.email('Maria_2@example.com'), isNull);
+    expect(Validators.email('maria.cruz@example.com'), isNotNull);
+    expect(Validators.email('maria-cruz@example.com'), isNotNull);
   });
 
   AppButton nextButton(WidgetTester tester) =>
@@ -75,14 +95,16 @@ void main() {
     expect(nextButton(tester).onPressed, isNull);
     expect(find.byKey(const ValueKey('register-step-hint')), findsOneWidget);
 
-    // Name is capitalized while typing; the phone stops at 11 digits.
+    // Lowercase name input is converted to uppercase while typing.
     await _type(tester, 'first_name', 'maria clara');
-    expect(_value(tester, 'first_name'), 'Maria Clara');
+    expect(_value(tester, 'first_name'), 'MARIA CLARA');
     await _type(tester, 'contact_number', '09a17-1234567899');
     expect(_value(tester, 'contact_number'), '09171234567');
     await _type(tester, 'last_name', 'dela cruz');
+    expect(_value(tester, 'last_name'), 'DELA CRUZ');
     expect(nextButton(tester).onPressed, isNull); // email still missing
-    await _type(tester, 'email', 'maria@example.com');
+    await _type(tester, 'email', 'maria.+-@exam-ple.com');
+    expect(_value(tester, 'email'), 'maria@exam-ple.com');
     expect(nextButton(tester).onPressed, isNotNull);
 
     await tester.tap(find.byKey(const ValueKey('register-next')));
@@ -94,7 +116,10 @@ void main() {
     expect(nextButton(tester).onPressed, isNull);
 
     // The step names are not buttons: tapping one does not skip ahead.
-    await tester.tap(find.textContaining('Password').first, warnIfMissed: false);
+    await tester.tap(
+      find.textContaining('Password').first,
+      warnIfMissed: false,
+    );
     await tester.pumpAndSettle();
     expect(stepLabel(tester), 'Step 2 of 3');
 
@@ -102,7 +127,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('register-back')));
     await tester.pumpAndSettle();
     expect(stepLabel(tester), 'Step 1 of 3');
-    expect(_value(tester, 'first_name'), 'Maria Clara');
+    expect(_value(tester, 'first_name'), 'MARIA CLARA');
     expect(find.byKey(const ValueKey('register-button')), findsNothing);
   });
 
@@ -115,8 +140,10 @@ void main() {
       find.byTooltip('Show password', skipOffstage: false),
       findsNWidgets(2),
     );
-    expect(find.byKey(const ValueKey('consent'), skipOffstage: false),
-        findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('consent'), skipOffstage: false),
+      findsOneWidget,
+    );
   });
 
   testWidgets('Organization form (NF-008): grouped types, contact ID, '

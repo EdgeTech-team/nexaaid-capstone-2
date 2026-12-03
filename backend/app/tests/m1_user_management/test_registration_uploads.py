@@ -40,7 +40,7 @@ def _detail(r):
 
 def test_donor_registers_with_id_front_and_back(api):
     client, t = api
-    body = donor_payload(client, "Maria.Cruz@Example.com",
+    body = donor_payload(client, "Maria_Cruz@Example.com",
                          first_name="  maria   clara ", last_name="dela cruz",
                          contact_number="+63 917 123 4567", id_type="Driver's License")
     created = ok(client.post("/auth/register/donor", json=body), 201)
@@ -48,7 +48,7 @@ def test_donor_registers_with_id_front_and_back(api):
 
     db = _db()
     try:
-        u = db.query(User).filter(User.email == "maria.cruz@example.com").one()
+        u = db.query(User).filter(User.email == "maria_cruz@example.com").one()
         assert (u.first_name, u.last_name) == ("Maria Clara", "Dela Cruz")
         assert u.contact_number == "09171234567"           # +63 accepted, stored as 09...
         assert u.id_type == "Driver's License"
@@ -62,11 +62,24 @@ def test_donor_registers_with_id_front_and_back(api):
         db.close()
 
     # The new donor can log in and see their own ID; another donor cannot.
-    r = ok(client.post("/token", data={"username": "maria.cruz@example.com", "password": STRONG_PASSWORD}))
+    r = ok(client.post("/token", data={"username": "maria_cruz@example.com", "password": STRONG_PASSWORD}))
     me = {"Authorization": f"Bearer {r['access_token']}"}
     assert client.get(created_url := f"/uploads/{body['id_back']['file_id']}", headers=me).status_code == 200
     assert client.get(created_url, headers=t["donor"]).status_code == 404
     assert client.get(created_url).status_code == 404
+
+
+def test_registration_email_local_part_allows_only_letters_numbers_and_underscores(api):
+    client, _ = api
+    donor_invalid = donor_payload(client, "donor.name@example.com")
+    assert client.post("/auth/register/donor", json=donor_invalid).status_code == 422
+    donor_valid = donor_payload(client, "donor_1@example.com")
+    assert client.post("/auth/register/donor", json=donor_valid).status_code == 201
+
+    org_invalid = org_payload(client, "org-name@relief.ph")
+    assert client.post("/auth/register/organization", json=org_invalid).status_code == 422
+    org_valid = org_payload(client, "org_1@relief.ph")
+    assert client.post("/auth/register/organization", json=org_valid).status_code == 201
 
 
 def test_donor_registers_without_id_type(api):

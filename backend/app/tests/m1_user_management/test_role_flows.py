@@ -141,8 +141,8 @@ def test_full_relief_chain_across_all_roles(api):
     client, t = api
 
     # --- 3.3 donor self-registration + login -----------------------------
-    ok(client.post("/auth/register/donor", json=donor_payload(client, "new.donor@example.com")), 201)
-    ok(client.post("/token", data={"username": "new.donor@example.com", "password": STRONG_PASSWORD}))
+    ok(client.post("/auth/register/donor", json=donor_payload(client, "new_donor@example.com")), 201)
+    ok(client.post("/token", data={"username": "new_donor@example.com", "password": STRONG_PASSWORD}))
 
     # --- 3.3 admin creates an internal account ---------------------------
     card = upload(client, "employee_id_card", headers=t["admin"])
