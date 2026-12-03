@@ -539,3 +539,29 @@ def test_rep_adds_a_phone_later(api):
         assert "5557777" not in str(row.new_value) and "5557777" not in str(row.old_value)
     finally:
         db.close()
+
+
+# ---------------------------------------- phone rules (11 digits, starts 09)
+BAD_PHONES = ("091712345678",   # 12 digits
+              "0917123456",     # 10 digits
+              "0917abc4567",    # letters
+              "08171234567",    # not 09
+              "9171234567")     # missing the 0
+
+
+def test_every_phone_input_takes_only_09_and_11_digits(api):
+    """Public registration, walk-in and "add phone later" use the same rule
+    as the app (core/shared clean_ph_mobile); the stored number is
+    09XXXXXXXXX."""
+    client, t = api
+    rid, dist = _setup(client, t)
+    hid = ok(_walk_in(client, t, dist), 201)["household"]["household_id"]
+    for bad in BAD_PHONES:
+        assert register(client, rid, expect=422, phone=bad)
+        assert _walk_in(client, t, dist, first_name="Bea", phone=bad).status_code == 422, bad
+        assert client.patch(f"/beneficiaries/{hid}/phone", headers=t["brgy"],
+                            json={"phone": bad}).status_code == 422, bad
+    out = ok(client.patch(f"/beneficiaries/{hid}/phone", headers=t["brgy"], json={"phone": "09175550000"}))
+    assert out["phone"] == "09175550000"
+    w = ok(_walk_in(client, t, dist, first_name="Cy", phone="+639175550001"), 201)
+    assert w["household"]["phone"] == "09175550001"

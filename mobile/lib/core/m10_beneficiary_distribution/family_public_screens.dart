@@ -14,7 +14,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../m4_donation_management/qr_save.dart';
+import '../shared/input_formatters.dart' show phoneFormatters;
 import '../shared/upload_field.dart';
+import '../shared/validators.dart';
 import '../shared/widgets.dart';
 import 'family_common.dart';
 
@@ -97,8 +99,8 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
     });
   }
 
-  List<Map> get _sitiosHere =>
-      _sitios.where((s) => asInt(s['barangay_id']) == _barangayId).toList();
+  /// The sitio list follows the chosen barangay (cleared in _pickBarangay).
+  List<Map> get _sitiosHere => sitiosOf(_sitios, _barangayId);
 
   Future<void> _submit() async {
     setState(() {
@@ -172,11 +174,15 @@ class _RegisterFamilyScreenState extends State<RegisterFamilyScreen> {
             ),
             Gaps.v12,
             AppTextField(
+              key: const Key('family-phone'),
               controller: _phone,
               label: 'Phone number',
-              hint: '0917 123 4567',
+              hint: '09171234567',
               keyboardType: TextInputType.phone,
-              validator: _required,
+              // 09XXXXXXXXX: digits only, 11 at most (core/shared).
+              maxLength: 11,
+              inputFormatters: phoneFormatters,
+              validator: Validators.phMobile,
             ),
             Gaps.v12,
             AppTextField(
@@ -486,11 +492,16 @@ class _CheckStatusScreenState extends State<CheckStatusScreen> {
                   ),
                   Gaps.v12,
                   AppTextField(
+                    key: ValueKey(_usePin ? 'status-pin' : 'status-phone'),
                     controller: _secret,
                     label: _usePin ? '6-digit PIN' : 'Phone number',
+                    hint: _usePin ? null : '09171234567',
                     keyboardType: _usePin ? TextInputType.number : TextInputType.phone,
                     password: _usePin,
-                    validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null,
+                    // Phone: 09XXXXXXXXX, 11 digits. PIN: 6 digits.
+                    maxLength: _usePin ? 6 : 11,
+                    inputFormatters: _usePin ? pinFormatters : phoneFormatters,
+                    validator: _usePin ? pinRule : Validators.phMobile,
                   ),
                   Align(
                     alignment: Alignment.centerLeft,

@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import '../m5_inventory/csws_screens.dart' show ScannerPage;
 import '../m8_delivery_tracking/signature_pad.dart';
 import '../shared/api.dart' show ApiResult;
+import '../shared/input_formatters.dart' show phoneFormatters;
 import '../shared/upload_field.dart';
 import '../shared/widgets.dart';
 import 'family_common.dart';
@@ -547,10 +548,7 @@ class _WalkInScreenState extends State<WalkInScreen> {
     api.lookupsResult().then((r) {
       if (!mounted || !r.ok) return;
       final b = asInt(widget.distribution['barangay_id']);
-      setState(() => _sitios = (((r.json as Map)['sitios'] as List?) ?? const [])
-          .cast<Map>()
-          .where((s) => asInt(s['barangay_id']) == b)
-          .toList());
+      setState(() => _sitios = sitiosOf((((r.json as Map)['sitios'] as List?) ?? const []).cast<Map>(), b));
     });
   }
 
@@ -616,8 +614,24 @@ class _WalkInScreenState extends State<WalkInScreen> {
             AppTextField(controller: _family, label: 'Family name',
                 validator: (v) => (v ?? '').trim().isEmpty ? 'Required' : null),
             Gaps.v8,
+            // The barangay is the distribution's (the rep's own): shown as a
+            // dropdown with that one barangay, never typed.
+            DropdownButtonFormField<int>(
+              key: const Key('walk-in-barangay'),
+              initialValue: asInt(widget.distribution['barangay_id']),
+              decoration: const InputDecoration(labelText: 'Barangay'),
+              items: [
+                DropdownMenuItem(
+                  value: asInt(widget.distribution['barangay_id']),
+                  child: Text('${widget.distribution['barangay_name'] ?? 'Your barangay'}'),
+                ),
+              ],
+              onChanged: null,
+            ),
+            Gaps.v8,
             if (_sitios.isNotEmpty) ...[
               DropdownButtonFormField<int>(
+                key: const Key('walk-in-sitio'),
                 initialValue: _sitioId,
                 decoration: const InputDecoration(labelText: 'Sitio'),
                 items: [for (final s in _sitios) DropdownMenuItem(value: asInt(s['id']), child: Text('${s['name']}'))],
@@ -626,8 +640,17 @@ class _WalkInScreenState extends State<WalkInScreen> {
               ),
               Gaps.v8,
             ],
-            AppTextField(controller: _phone, label: 'Phone number (optional)', keyboardType: TextInputType.phone,
-                helper: 'No phone? They get a 6-digit PIN to check their status.'),
+            AppTextField(
+              key: const Key('walk-in-phone'),
+              controller: _phone,
+              label: 'Phone number (optional)',
+              hint: '09171234567',
+              keyboardType: TextInputType.phone,
+              maxLength: 11,
+              inputFormatters: phoneFormatters,
+              validator: optionalPhoneRule,
+              helper: 'No phone? They get a 6-digit PIN to check their status.',
+            ),
             Gaps.v8,
             AppTextField(
               controller: _members,

@@ -4,7 +4,10 @@
 // plain, short sentences: many families read them on a phone at an
 // evacuation center.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
+import '../shared/input_formatters.dart' show phoneFormatters;
+import '../shared/validators.dart';
 import '../shared/widgets.dart';
 
 /// Data Privacy Act (RA 10173) notice on the registration form. Matches what
@@ -179,3 +182,56 @@ class _FamiliesReachedLinesState extends State<FamiliesReachedLines> {
     );
   }
 }
+
+
+/// A walk-in's lookup PIN: digits only, 6 at most.
+final pinFormatters = <TextInputFormatter>[
+  FilteringTextInputFormatter.digitsOnly,
+  LengthLimitingTextInputFormatter(6),
+];
+
+String? pinRule(String? v) =>
+    RegExp(r'^\d{6}$').hasMatch((v ?? '').trim()) ? null : 'Enter the 6-digit PIN';
+
+/// An optional phone field (walk-ins): empty is fine, otherwise 09XXXXXXXXX.
+String? optionalPhoneRule(String? v) =>
+    (v ?? '').trim().isEmpty ? null : Validators.phMobile(v);
+
+/// "Add / change phone number": returns 09XXXXXXXXX, or null when cancelled.
+/// Same input rules as every other phone field (11 digits, digits only).
+Future<String?> askPhone(BuildContext context, {String title = 'Add a phone number'}) {
+  final controller = TextEditingController();
+  final form = GlobalKey<FormState>();
+  return showDialog<String>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text(title),
+      content: Form(
+        key: form,
+        child: TextFormField(
+          key: const Key('ask-phone'),
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.phone,
+          maxLength: 11,
+          inputFormatters: phoneFormatters,
+          decoration: const InputDecoration(labelText: 'Phone number', hintText: '09171234567'),
+          validator: Validators.phMobile,
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: () {
+            if (form.currentState!.validate()) Navigator.pop(ctx, controller.text.trim());
+          },
+          child: const Text('Save'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Sitios of one barangay from /lookups (demo seed: Sitio 1 to Sitio 10).
+List<Map> sitiosOf(List<Map> sitios, int? barangayId) =>
+    sitios.where((s) => asInt(s['barangay_id']) == barangayId).toList();

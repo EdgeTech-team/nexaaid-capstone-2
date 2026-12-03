@@ -1,14 +1,14 @@
 """Request bodies for Module 10 (beneficiary distribution).
 
 Field cleaners come from core/shared/validators.py and the phone rule from
-m4 (normalize_ph_mobile), so a family's name and number follow the same
+core/shared (clean_ph_mobile: 09XXXXXXXXX, 11 digits; +63 is turned into 09),
+so a family's name and number follow the same
 rules as a donor's."""
 from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from core.m4_donation_management.physical_donation_schema import normalize_ph_mobile
-from core.shared.validators import clean_person_name, clean_text
+from core.shared.validators import clean_person_name, clean_ph_mobile, clean_text
 
 HouseholdStatus = Literal["Pending", "Verified", "Rejected"]
 MAX_CLAIMANTS = 10
@@ -63,7 +63,7 @@ class RegistrationIn(BaseModel):
     @field_validator("phone")
     @classmethod
     def _phone(cls, v):
-        return normalize_ph_mobile(v)
+        return clean_ph_mobile(v)
 
     @field_validator("consent")
     @classmethod
@@ -122,7 +122,7 @@ class WalkInIn(BaseModel):
     def _phone(cls, v):
         if v is None or not v.strip():
             return None
-        return normalize_ph_mobile(v)
+        return clean_ph_mobile(v)
 
 
 class PhoneIn(BaseModel):
@@ -131,7 +131,7 @@ class PhoneIn(BaseModel):
     @field_validator("phone")
     @classmethod
     def _phone(cls, v):
-        return normalize_ph_mobile(v)
+        return clean_ph_mobile(v)
 
 
 class StartIn(BaseModel):

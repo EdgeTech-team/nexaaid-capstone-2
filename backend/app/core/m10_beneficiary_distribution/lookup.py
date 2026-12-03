@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from core.m1_user_management.auth import _check_login_cooldown, _record_login_failure
-from core.m4_donation_management.physical_donation_schema import normalize_ph_mobile
+from core.shared.validators import clean_ph_mobile
 from core.m8_delivery_tracking.delivery_views import report_labels
 from core.m10_beneficiary_distribution import distributions as dist
 from core.m10_beneficiary_distribution import households as hh
@@ -47,7 +47,7 @@ def _key(reference: str) -> str:
 
 def _phone(raw):
     try:
-        return normalize_ph_mobile(raw)
+        return clean_ph_mobile(raw)
     except ValueError:
         return None
 

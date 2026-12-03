@@ -41,6 +41,10 @@ class _BeneficiariesViewState extends State<BeneficiariesView> {
   final _search = TextEditingController();
   Timer? _searchTimer;
   Map? _counts;
+  // The rep's sitio filter: the sitios of its own barangay (/auth/me +
+  // /lookups), the same dropdown as on the registration forms.
+  List<Map> _sitios = const [];
+  int? _sitioId;
 
   bool get canAct => api.role == Roles.barangay;
 
@@ -52,6 +56,7 @@ class _BeneficiariesViewState extends State<BeneficiariesView> {
       'limit': '$limit',
       'offset': '$offset',
       if (_reportId != null) 'report_id': '$_reportId',
+      if (_sitioId != null) 'sitio_id': '$_sitioId',
       if (_filter == 'flagged') 'flagged': 'true',
       if (_filter != null && _filter != 'flagged') 'status': _filter!,
       if (_q.isNotEmpty) 'q': _q,
@@ -62,6 +67,15 @@ class _BeneficiariesViewState extends State<BeneficiariesView> {
   void initState() {
     super.initState();
     _loadCounts();
+    if (canAct) _loadSitios();
+  }
+
+  Future<void> _loadSitios() async {
+    final rs = await Future.wait([api.get('/auth/me'), api.lookupsResult()]);
+    if (!mounted || !rs[0].ok || !rs[1].ok) return;
+    final own = (rs[0].json as Map)['assigned_barangay_id'];
+    final all = (((rs[1].json as Map)['sitios'] as List?) ?? const []).cast<Map>();
+    setState(() => _sitios = sitiosOf(all, own == null ? null : asInt(own)));
   }
 
   @override
@@ -148,6 +162,24 @@ class _BeneficiariesViewState extends State<BeneficiariesView> {
             });
           },
         ),
+        if (_sitios.isNotEmpty) ...[
+          Gaps.v8,
+          DropdownButtonFormField<int?>(
+            key: const Key('beneficiaries-sitio'),
+            initialValue: _sitioId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Sitio'),
+            items: [
+              const DropdownMenuItem<int?>(value: null, child: Text('All sitios')),
+              for (final s in _sitios)
+                DropdownMenuItem<int?>(value: asInt(s['id']), child: Text('${s['name']}')),
+            ],
+            onChanged: (v) {
+              setState(() => _sitioId = v);
+              _reload();
+            },
+          ),
+        ],
         Gaps.v8,
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
@@ -297,11 +329,9 @@ class _HouseholdSheetState extends State<HouseholdSheet> {
   }
 
   Future<void> _addPhone() async {
-    final v = await formDialog(context, title: 'Add a phone number', fields: const [
-      DialogField('phone', 'Phone number', hint: '0917 123 4567'),
-    ]);
-    if (v == null || !mounted) return;
-    final r = await act(context, () => api.patch('/beneficiaries/${widget.id}/phone', body: {'phone': v['phone']}),
+    final phone = await askPhone(context);
+    if (phone == null || !mounted) return;
+    final r = await act(context, () => api.patch('/beneficiaries/${widget.id}/phone', body: {'phone': phone}),
         success: 'Phone number saved');
     if (r.ok && mounted) {
       setState(() {

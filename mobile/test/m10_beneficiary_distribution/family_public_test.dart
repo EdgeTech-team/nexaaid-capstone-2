@@ -41,8 +41,9 @@ void main() {
       await tester.tap(find.text('Check'));
       await tester.pumpAndSettle();
 
+      // The field keeps digits only (spaces are dropped as they are typed).
       expect(server.body('/public/beneficiaries/status'),
-          {'reference_no': 'BEN-2026-000007', 'phone': '0917 123 4567'});
+          {'reference_no': 'BEN-2026-000007', 'phone': '09171234567'});
       expect(find.text('Checked by your barangay'), findsOneWidget);
       expect(find.text('BEN-2026-000007'), findsWidgets);
       expect(find.text('Save as image'), findsOneWidget);
