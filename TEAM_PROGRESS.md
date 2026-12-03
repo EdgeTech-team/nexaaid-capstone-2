@@ -580,7 +580,12 @@ as the donation expiry, which now also reports `purged_id_photos`:
 and public screens; the rep's new **Families** tab (Beneficiaries /
 Distribute, release flow, walk-in, report); CSWS Main Office Families section
 on its dashboard (reviews, returns, complaints); Disaster Unit counts section;
-barangay dashboard figure; My giving line. Screenshots of every new screen:
+barangay dashboard figure; My giving line. **Family QR scanning works like
+CSWS Receive:** "Scan family QR" on top of the Families tab and as the main
+button of a distribution (shared camera `ScannerPage`, "Scan from a photo"
+too); the family opens at once (Check step when a distribution is Ongoing,
+otherwise its record); donation QRs and other codes are refused with a clear
+message; "Scan next family" after each release. Screenshots of every new screen:
 `docs/screenshots/m10/` (regenerate with
 `flutter test test/m10_beneficiary_distribution/screenshots_test.dart --dart-define=SCREENSHOTS=true`).
 

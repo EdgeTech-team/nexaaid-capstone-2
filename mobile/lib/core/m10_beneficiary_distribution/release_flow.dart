@@ -17,17 +17,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../m5_inventory/csws_screens.dart' show ScannerPage;
 import '../m8_delivery_tracking/signature_pad.dart';
 import '../shared/api.dart' show ApiResult;
 import '../shared/input_formatters.dart' show phoneFormatters;
 import '../shared/upload_field.dart';
 import '../shared/widgets.dart';
 import 'family_common.dart';
+import 'family_scan.dart';
 
-Future<void> openReleaseFlow(BuildContext context, Map distribution, {Map? household}) =>
+Future<void> openReleaseFlow(BuildContext context, Map distribution, {Map? household, bool scan = false}) =>
     Navigator.of(context).push(MaterialPageRoute(
-      builder: (_) => ReleaseFlowScreen(distribution: distribution, household: household),
+      builder: (_) => ReleaseFlowScreen(distribution: distribution, household: household, autoScan: scan),
     ));
 
 const releaseSteps = ['Find', 'Check', 'Receiver', 'Items', 'Sign', 'Done'];
@@ -38,7 +38,11 @@ class ReleaseFlowScreen extends StatefulWidget {
   /// Start at "Check" with this household (e.g. right after a walk-in).
   final Map? household;
 
-  const ReleaseFlowScreen({super.key, required this.distribution, this.household});
+  /// Open the camera at once ("Scan family QR" on the distribution screen),
+  /// like CSWS Receive's scan button.
+  final bool autoScan;
+
+  const ReleaseFlowScreen({super.key, required this.distribution, this.household, this.autoScan = false});
 
   @override
   State<ReleaseFlowScreen> createState() => _ReleaseFlowScreenState();
@@ -64,6 +68,17 @@ class _ReleaseFlowScreenState extends State<ReleaseFlowScreen> {
   // Find
   final _search = TextEditingController();
   List<Map>? _found;
+  String? _lookedUp; // the BEN- reference of the last scan / typed reference
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoScan && widget.household == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scan();
+      });
+    }
+  }
 
   int get _distId => asInt(widget.distribution['distribution_id']);
   List<Map> get _stock => (widget.distribution['stock'] as List).cast<Map>();
@@ -83,6 +98,7 @@ class _ReleaseFlowScreenState extends State<ReleaseFlowScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _lookedUp = ref;
     });
     final r = await api.get('/distributions/$_distId/find', query: {
       'ref': ?ref,
@@ -100,14 +116,29 @@ class _ReleaseFlowScreenState extends State<ReleaseFlowScreen> {
     });
   }
 
+  /// The shared camera scanner (as CSWS Receive). A code that is not a
+  /// family QR is refused here, before asking the server.
   Future<void> _scan() async {
-    final code = await Navigator.of(context).push<String>(MaterialPageRoute(
-      builder: (_) => const ScannerPage(
-        title: 'Scan family QR',
-        prompt: 'Point the camera at the family\'s QR code',
-      ),
-    ));
-    if (code != null && mounted) await _find(ref: code.trim());
+    final raw = await scanFamilyQr(context);
+    if (raw == null || !mounted) return;
+    final ref = familyReference(raw);
+    if (ref == null) {
+      setState(() {
+        _found = null;
+        _error = notAFamilyQr(raw);
+      });
+      return;
+    }
+    _search.text = ref;
+    await _find(ref: ref);
+  }
+
+  /// The search box: a BEN- reference (any case, spaces) or a name.
+  void _searchTyped() {
+    final s = _search.text.trim();
+    if (s.isEmpty) return;
+    final ref = familyReference(s);
+    ref != null ? _find(ref: ref) : _find(q: s);
   }
 
   void _pick(Map h) {
@@ -228,6 +259,8 @@ class _ReleaseFlowScreenState extends State<ReleaseFlowScreen> {
   void _next() {
     setState(() {
       _found = null;
+      _lookedUp = null;
+      _error = null;
       _search.clear();
       _h = null;
       _done = null;
@@ -302,22 +335,18 @@ class _ReleaseFlowScreenState extends State<ReleaseFlowScreen> {
         controller: _search,
         textInputAction: TextInputAction.search,
         decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'BEN-2026-000123 or Dela Cruz'),
-        onSubmitted: (v) {
-          final s = v.trim();
-          if (s.isEmpty) return;
-          s.toUpperCase().startsWith('BEN-') ? _find(ref: s) : _find(q: s);
-        },
+        onSubmitted: (_) => _searchTyped(),
       ),
       Gaps.v8,
-      AppButton('Search', icon: Icons.search, variant: AppButtonVariant.secondary, loading: _busy, onPressed: () {
-        final s = _search.text.trim();
-        if (s.isEmpty) return;
-        s.toUpperCase().startsWith('BEN-') ? _find(ref: s) : _find(q: s);
-      }),
+      AppButton('Search', icon: Icons.search, variant: AppButtonVariant.secondary, loading: _busy,
+          onPressed: _searchTyped),
       if (_found != null) ...[
         Gaps.v16,
         if (_found!.isEmpty)
-          const NoteBox.warning('Not registered for this disaster. Register them as a walk-in family.'),
+          NoteBox.warning(_lookedUp != null
+              ? '$_lookedUp is not on this distribution\'s list (another disaster or barangay). '
+                  'If the family lives here, register them as a walk-in family.'
+              : 'Not registered for this disaster. Register them as a walk-in family.'),
         for (final h in _found!)
           AppCard(
             onTap: () => _pick(h),
@@ -492,7 +521,13 @@ class _ReleaseFlowScreenState extends State<ReleaseFlowScreen> {
       Text('${familyName(_h!)} · ${[for (final i in (d['items'] as List).cast<Map>()) itemLine(i)].join(', ')}',
           textAlign: TextAlign.center),
       Gaps.v24,
-      AppButton('Next family', icon: Icons.arrow_forward, expand: true, large: true, onPressed: _next),
+      AppButton('Scan next family', icon: Icons.qr_code_scanner, expand: true, large: true, onPressed: () {
+        _next();
+        _scan();
+      }),
+      Gaps.v8,
+      AppButton('Find next family by name', icon: Icons.search, variant: AppButtonVariant.secondary,
+          expand: true, onPressed: _next),
       Gaps.v8,
       AppButton('Back to the distribution', variant: AppButtonVariant.secondary, expand: true,
           onPressed: () => Navigator.of(context).pop()),

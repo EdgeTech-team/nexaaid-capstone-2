@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:mobile/core/m10_beneficiary_distribution/family_scan.dart';
 import 'package:mobile/core/m10_beneficiary_distribution/release_flow.dart';
 import 'package:mobile/core/shared/api.dart';
 import 'package:mobile/core/shared/design/design.dart';
@@ -41,6 +42,7 @@ void main() {
   tearDown(() {
     Api.instance.token = null;
     Api.instance.role = null;
+    resetFamilyScanner();
   });
 
   Future<void> pump(WidgetTester tester, {Map? dist}) async {
@@ -120,7 +122,15 @@ void main() {
       expect(body.containsKey('override_reason'), isFalse);
       expect(find.text('Goods given'), findsOneWidget);
       expect(find.text('RL-2026-000022'), findsOneWidget);
-      expect(find.text('Next family'), findsOneWidget);
+
+      // "Scan next family" opens the camera again: the next family goes
+      // straight to the Check step, with the family pack filled in again.
+      scanFamilyQr = (_) async => 'BEN-2026-000007';
+      await tester.ensureVisible(find.text('Scan next family'));
+      await tester.tap(find.text('Scan next family'));
+      await tester.pumpAndSettle();
+      expect(find.text('Give goods · Check'), findsOneWidget);
+      expect(find.text('Find next family by name'), findsNothing);
     }, () => s.client);
   });
 
@@ -244,7 +254,8 @@ void main() {
     await http.runWithClient(() async {
       await pump(tester);
       await findByRef(tester);
-      expect(find.text('Not registered for this disaster. Register them as a walk-in family.'), findsOneWidget);
+      expect(find.textContaining('BEN-2026-000007 is not on this distribution\'s list'), findsOneWidget);
+      expect(find.textContaining('register them as a walk-in family'), findsOneWidget);
     }, () => s.client);
   });
 

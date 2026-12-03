@@ -275,8 +275,15 @@ class _DistributionScreenState extends State<DistributionScreen> {
                   ],
                   Gaps.v16,
                   if (_rep && d['status'] == 'Ongoing') ...[
-                    AppButton('Give goods to a family', icon: Icons.volunteer_activism, expand: true, large: true,
+                    // Like CSWS Receive: scan first, the family opens at once.
+                    AppButton('Scan family QR', icon: Icons.qr_code_scanner, expand: true, large: true,
                         onPressed: () async {
+                      await openReleaseFlow(context, d, scan: true);
+                      _load();
+                    }),
+                    Gaps.v8,
+                    AppButton('Find a family by name or number', icon: Icons.search, expand: true,
+                        variant: AppButtonVariant.secondary, onPressed: () async {
                       await openReleaseFlow(context, d);
                       _load();
                     }),
