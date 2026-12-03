@@ -1,50 +1,44 @@
 # Registration Input Changes
 
-## Email addresses
+Commit `be577ca` ("M1: stricter registration inputs and adjustable rows per
+page") added two registration input rules and an adjustable page size. The two
+input rules were removed again in a follow-up commit ("M1: remove email-name
+restriction and name uppercasing; keep rows per page"); the page size stays.
 
-Donor and organization registration now restrict the part of an email address
-before `@` to ASCII letters, numbers, and underscores. The mobile form filters
-other characters as the user types or pastes. The part after `@` can still
-contain the characters needed for a normal email domain, including dots and
-hyphens.
+## Email addresses (rule removed)
 
-The backend applies the same rule to both self-registration endpoints, so
-requests that bypass the mobile form are also checked. Email addresses are
-still normalized to lowercase when saved.
+`be577ca` limited the part of a registration email before `@` to letters,
+numbers and underscores, on the mobile form (characters filtered while typing)
+and in the backend (`clean_registration_email`). That rule is gone. Email
+validation is back to exactly what it was before `be577ca`:
 
-Relevant files: 
+- Backend: donor and organization registration use `clean_email` again
+  (trimmed, lowercased, at most 150 characters) on top of Pydantic's
+  `EmailStr`. `clean_registration_email` no longer exists.
+- App: `Validators.email` checks the usual `name@domain.tld` shape only; the
+  email field no longer filters characters. Dots, hyphens and plus signs before
+  `@` (e.g. `maria.cruz@example.com`) are accepted again.
 
-- `mobile/lib/core/shared/input_formatters.dart`
-- `mobile/lib/core/shared/validators.dart`
-- `mobile/lib/core/m1_user_management/register_screen.dart`
-- `backend/app/core/shared/validators.py`
-- `backend/app/core/m1_user_management/user_schema.py`
-- `backend/app/core/m1_user_management/organization_schema.py`
+## First and last names (rule removed)
 
-## First and last names
+`be577ca` turned first and last names into UPPERCASE while typing. That is
+gone: the registration form capitalizes the first letter of each word again
+(`nameFormatters`, `TextCapitalization.words`), exactly as before, and the
+backend keeps its existing name cleaning (it was never changed).
 
-On the mobile donor and organization registration forms, first and last names
-are converted to uppercase as the user types. Lowercase input is accepted and
-immediately displayed in uppercase; standard name separators (spaces, hyphens,
-apostrophes, and periods) are preserved. This is a form input behavior; the
-backend's existing name normalization has not been changed.
+## Rows per page (kept)
 
-Relevant files:
-
-- `mobile/lib/core/shared/input_formatters.dart`
-- `mobile/lib/core/m1_user_management/register_screen.dart`
+The Administrator's accounts list keeps the adjustable "Rows per page"
+(`admin_screens.dart`, `PagedController.setPageSize` in `paginated_list.dart`,
+covered by `test/m1_user_management/accounts_list_test.dart`).
 
 ## Validation
 
-- `flutter test test\m1_user_management\registration_test.dart` (run from
-  `mobile`) — passed, 10 tests.
-- Dart formatter check for the changed mobile files — passed.
-- Backend Python syntax and registration-email helper checks — passed.
-- The backend pytest suite was not run because `pytest` is not installed in
-  this environment.
+- `pytest tests/cross_module tests/m1_user_management` (from `backend/app`)
+- `flutter analyze --no-fatal-infos` and `flutter test test/m1_user_management`
+  (from `mobile`)
 
-Focused mobile registration tests are in
-`mobile/test/m1_user_management/registration_test.dart`; backend registration
-coverage is in `backend/app/tests/m1_user_management/test_registration_uploads.py`.
-The mobile tests verify that lowercase first- and last-name input is displayed
-in uppercase.
+`backend/app/tests/m1_user_management/test_registration_uploads.py` checks that
+registration accepts dots, hyphens and plus signs before `@` again;
+`mobile/test/m1_user_management/registration_test.dart` checks the same in the
+app and that names are capitalized per word, not uppercased.

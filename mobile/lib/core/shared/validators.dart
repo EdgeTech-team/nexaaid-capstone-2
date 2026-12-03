@@ -98,9 +98,6 @@ class Validators {
     if (!_emailRe.hasMatch(s)) {
       return 'Enter a valid email, e.g. name@example.com';
     }
-    if (!RegExp(r'^[A-Za-z0-9_]+$').hasMatch(s.split('@').first)) {
-      return 'Before @, use letters, numbers, and underscores only';
-    }
     return null;
   }
 

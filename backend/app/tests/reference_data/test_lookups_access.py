@@ -142,8 +142,8 @@ def test_donors_and_organizations_get_exactly_the_guest_view(api):
     client, t = api
     _world(client, t)
     ok(client.post("/auth/register/organization",
-                   json=org_payload(client, "relief_org@example.com")), 201)
-    org = ok(client.post("/token", data={"username": "relief_org@example.com",
+                   json=org_payload(client, "relief.org@example.com")), 201)
+    org = ok(client.post("/token", data={"username": "relief.org@example.com",
                                          "password": STRONG_PASSWORD}))
     org_headers = {"Authorization": f"Bearer {org['access_token']}"}
     guest = ok(client.get("/lookups"))

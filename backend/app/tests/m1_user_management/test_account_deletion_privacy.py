@@ -16,8 +16,8 @@ from tests.m4_donation_management.test_donation_batch import _report
 from tests.m5_inventory.test_pickup_days_and_runs import _door
 from tests.m1_user_management.test_role_flows import ACCOUNTS, api, ok  # noqa: F401  (fixture)
 
-DONOR = "privacy_donor@example.com"
-ORG = "privacy_org@example.com"
+DONOR = "privacy.donor@example.com"
+ORG = "privacy.org@example.com"
 
 
 def _uid(client, t, email):

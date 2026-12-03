@@ -40,14 +40,6 @@ def clean_email(v: str) -> str:
     return v
 
 
-def clean_registration_email(v: str) -> str:
-    email = clean_email(v)
-    local_part = email.partition("@")[0]
-    if not re.fullmatch(r"[a-z0-9_]+", local_part):
-        raise ValueError("Email name before @ may contain only letters, numbers, and underscores")
-    return email
-
-
 def clean_ph_mobile(v: str) -> str:
     """Accepts 09171234567, +639171234567, 639171234567 (spaces/dashes ok).
     Always stores 09XXXXXXXXX (11 chars; fits users.contact_number VARCHAR(15))."""

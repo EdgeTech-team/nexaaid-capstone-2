@@ -49,20 +49,6 @@ void main() {
     );
   });
 
-  test(
-    'Registration name formatter converts lowercase letters to uppercase',
-    () {
-      expect(
-        UppercaseNameFormatter.apply('MARÍA DELA CRUZ'),
-        'MARÍA DELA CRUZ',
-      );
-      expect(
-        UppercaseNameFormatter.apply('maria dela cruz'),
-        'MARIA DELA CRUZ',
-      );
-    },
-  );
-
   test('Phone and password rules match the backend', () {
     expect(Validators.phMobile('09171234567'), isNull);
     expect(Validators.phMobile('0917123456'), isNotNull); // 10 digits
@@ -71,10 +57,11 @@ void main() {
     expect(Validators.newPassword('Relief#2026ok'), isNull);
   });
 
-  test('Registration email local part allows only letters, numbers, and underscores', () {
+  test('Registration email accepts dots, hyphens and plus signs again', () {
     expect(Validators.email('Maria_2@example.com'), isNull);
-    expect(Validators.email('maria.cruz@example.com'), isNotNull);
-    expect(Validators.email('maria-cruz@example.com'), isNotNull);
+    expect(Validators.email('maria.cruz@example.com'), isNull);
+    expect(Validators.email('maria-cruz+relief@example.com'), isNull);
+    expect(Validators.email('maria cruz@example.com'), isNotNull);
   });
 
   AppButton nextButton(WidgetTester tester) =>
@@ -95,16 +82,17 @@ void main() {
     expect(nextButton(tester).onPressed, isNull);
     expect(find.byKey(const ValueKey('register-step-hint')), findsOneWidget);
 
-    // Lowercase name input is converted to uppercase while typing.
+    // Name is capitalized while typing; the phone stops at 11 digits.
     await _type(tester, 'first_name', 'maria clara');
-    expect(_value(tester, 'first_name'), 'MARIA CLARA');
+    expect(_value(tester, 'first_name'), 'Maria Clara');
     await _type(tester, 'contact_number', '09a17-1234567899');
     expect(_value(tester, 'contact_number'), '09171234567');
     await _type(tester, 'last_name', 'dela cruz');
-    expect(_value(tester, 'last_name'), 'DELA CRUZ');
+    expect(_value(tester, 'last_name'), 'Dela Cruz');
     expect(nextButton(tester).onPressed, isNull); // email still missing
-    await _type(tester, 'email', 'maria.+-@exam-ple.com');
-    expect(_value(tester, 'email'), 'maria@exam-ple.com');
+    // The email is typed as is (no characters are filtered out).
+    await _type(tester, 'email', 'maria.cruz@example.com');
+    expect(_value(tester, 'email'), 'maria.cruz@example.com');
     expect(nextButton(tester).onPressed, isNotNull);
 
     await tester.tap(find.byKey(const ValueKey('register-next')));
@@ -127,7 +115,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('register-back')));
     await tester.pumpAndSettle();
     expect(stepLabel(tester), 'Step 1 of 3');
-    expect(_value(tester, 'first_name'), 'MARIA CLARA');
+    expect(_value(tester, 'first_name'), 'Maria Clara');
     expect(find.byKey(const ValueKey('register-button')), findsNothing);
   });
 

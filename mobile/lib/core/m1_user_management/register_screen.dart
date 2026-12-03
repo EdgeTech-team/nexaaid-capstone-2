@@ -328,8 +328,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         password: password,
         keyboardType: type,
         maxLines: maxLines,
-        textCapitalization: TextCapitalization.none,
-        inputFormatters: name ? registrationNameFormatters : formatters,
+        textCapitalization: name
+            ? TextCapitalization.words
+            : TextCapitalization.none,
+        inputFormatters: name ? nameFormatters : formatters,
         autofillHints: autofill,
         validator: (_) => _rules[key]?.call(),
         onChanged: _changed,
@@ -658,7 +660,6 @@ class _RegisterScreenState extends State<RegisterScreen> {
       'Email',
       icon: Icons.mail_outline,
       type: TextInputType.emailAddress,
-      formatters: registrationEmailFormatters,
       autofill: const [AutofillHints.email],
     ),
     _text(
